@@ -1,0 +1,6 @@
+# Optional allocator for the gateway only. Build it before using --no-build.
+services:
+  gateway:
+    image: mirsox-tcmalloc:dev
+    build: ./demo/allocator
+    pull_policy: never

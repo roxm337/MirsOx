@@ -1,0 +1,228 @@
+name: mirsox
+
+x-runtime: &runtime
+  image: mirsox-agent:dev
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: waf
+      POSTGRES_DB: waf
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [database:/var/lib/postgresql/data]
+    networks: [storage]
+    healthcheck:
+      test: [CMD, pg_isready, -U, waf]
+      interval: 2s
+      retries: 30
+
+  cache:
+    image: redis:7-alpine
+    command: [redis-server, --aclfile, /run/secrets/redis_acl, --appendonly, "yes", --maxmemory, 128mb, --maxmemory-policy, noeviction]
+    secrets: [redis_acl, redis_metrics]
+    volumes: [redis:/data]
+    networks: [enforcement]
+    healthcheck:
+      # Anonymous login is off, so a running server answers NOAUTH.
+      test: [CMD-SHELL, "redis-cli ping | grep -qE 'PONG|NOAUTH'"]
+      interval: 2s
+      retries: 15
+
+  # Per-visitor quota records only. When full, it drops the least recently used
+  # clients instead of growing. Bans and challenge tickets stay in the cache service.
+  limits:
+    image: redis:7-alpine
+    command: [redis-server, --aclfile, /run/secrets/limits_acl, --save, "", --appendonly, "no", --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
+    secrets: [limits_acl, redis_metrics]
+    mem_limit: 256m
+    networks: [enforcement]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 15
+
+  bootstrap:
+    <<: *runtime
+    secrets: [db_password, db_control, db_collector, policy_signing]
+    user: "0:0"
+    command: [bootstrap]
+    networks: [storage]
+    depends_on:
+      db: {condition: service_healthy}
+    volumes:
+      - ./geoip:/geoip:ro
+      - geo_cache:/geo-cache
+      - ./demo/sites.toml:/config/sites.toml:ro
+      - state:/state
+      - policy_trust:/policy-trust
+      - rendered:/rendered
+      - telemetry:/telemetry
+      - event_buffer:/buffer
+      - socket:/run/waf
+      - intel:/run/intel
+
+  collector:
+    <<: *runtime
+    secrets: [db_collector, client_key]
+    command: [collector]
+    # Absorb short bursts on the receiver's Unix datagram socket.
+    sysctls:
+      net.unix.max_dgram_qlen: "${WAF_EVENT_QUEUE:-1024}"
+    restart: unless-stopped
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    networks: [storage]
+    volumes:
+      - rendered:/rendered:ro
+      - telemetry:/telemetry
+      - event_buffer:/buffer
+      - ./geoip:/geoip:ro
+      - geo_cache:/geo-cache:ro
+
+  control:
+    <<: *runtime
+    command: [control]
+    volumes:
+      - rendered:/rendered:ro
+      - state:/state
+      - policy_trust:/policy-trust
+      - ./control/static:/assets:ro
+      - event_buffer:/buffer:ro
+      - geo_cache:/geo-cache
+      - intel:/run/intel:ro
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      cache: {condition: service_healthy}
+    environment:
+      WAF_SHARED_TOKENS: "${WAF_SHARED_TOKENS:-1}"
+      WAF_REPORT_WEBHOOK: "${WAF_REPORT_WEBHOOK:-}"
+      WAF_ALERT_WEBHOOK: "${WAF_ALERT_WEBHOOK:-}"
+      WAF_DBIP_UPDATES: ${WAF_DBIP_UPDATES:-1}
+      WAF_FEEDS: ${WAF_FEEDS:-1}
+      WAF_DISABLED_FEEDS: "${WAF_DISABLED_FEEDS:-}"
+    secrets: [admin_token, viewer_token, db_control, redis_control, policy_signing]
+    networks: [management, storage, enforcement]
+    ports: ["127.0.0.1:${WAF_ADMIN_PORT:-18090}:8000"]
+
+  agent:
+    secrets: [redis_agent, redis_limits, policy_verify]
+    environment:
+      WAF_CHECK_LIMIT: "${WAF_CHECK_LIMIT:-256}"
+      WAF_QUEUE_LIMIT: "${WAF_QUEUE_LIMIT:-64}"
+    build: ./agent
+    image: mirsox-agent:dev
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      cache: {condition: service_healthy}
+      limits: {condition: service_healthy}
+    volumes:
+      - ./geoip:/geoip:ro
+      - geo_cache:/geo-cache:ro
+      - state:/state:ro
+      - policy_trust:/policy-trust:ro
+      - socket:/run/waf
+      - intel:/run/intel
+    networks: [enforcement]
+    read_only: true
+    healthcheck:
+      test: [CMD-SHELL, "test -S /run/waf/agent.sock"]
+      interval: 2s
+      retries: 20
+
+  gateway:
+    image: owasp/modsecurity-crs:4.25.2-nginx-202612090212-lts
+    depends_on:
+      agent: {condition: service_healthy}
+      catalog: {condition: service_started}
+      forum: {condition: service_started}
+    networks: [edge, catalog, forum]
+    ports: ["127.0.0.1:${WAF_TLS_PORT:-18443}:8443"]
+    environment:
+      ACCESSLOG: /dev/null
+      MODSEC_RULE_ENGINE: "On"
+      MODSEC_AUDIT_ENGINE: "Off"
+      MODSEC_AUDIT_LOG: /dev/null
+      MODSEC_REQ_BODY_LIMIT: "1048576"
+      MODSEC_REQ_BODY_NOFILES_LIMIT: "1048576"
+      MODSEC_REQ_BODY_JSON_DEPTH_LIMIT: "32"
+      ALLOWED_METHODS: GET HEAD POST PUT PATCH DELETE OPTIONS
+      SERVER_TOKENS: "off"
+      LOGLEVEL: crit
+    healthcheck:
+      test: [CMD, curl, -fsS, --max-time, "1", http://127.0.0.1:8090/ready]
+      interval: 5s
+      start_period: 10s
+      timeout: 2s
+      retries: 3
+    volumes:
+      - ./gateway/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
+      - ./gateway:/etc/waf:ro
+      - ./.runtime/certs:/certs:ro
+      - telemetry:/telemetry:ro
+      - rendered:/rendered:ro
+      - socket:/run/waf:ro
+
+  catalog:
+    <<: *runtime
+    command: [origin, catalog]
+    networks: [catalog]
+
+  forum:
+    <<: *runtime
+    command: [origin, forum]
+    networks: [forum]
+
+secrets:
+  db_control:
+    file: ./.runtime/db_control
+  db_collector:
+    file: ./.runtime/db_collector
+  client_key:
+    file: ./.runtime/client_key
+  policy_signing:
+    file: ./.runtime/policy_signing
+  policy_verify:
+    file: ./.runtime/policy_verify
+  redis_agent:
+    file: ./.runtime/redis_agent
+  redis_control:
+    file: ./.runtime/redis_control
+  redis_metrics:
+    file: ./.runtime/redis_metrics
+  redis_acl:
+    file: ./.runtime/redis.acl
+  redis_limits:
+    file: ./.runtime/redis_limits
+  limits_acl:
+    file: ./.runtime/limits.acl
+  db_password:
+    file: ./.runtime/db_password
+  viewer_token:
+    file: ./.runtime/viewer_token
+  admin_token:
+    file: ./.runtime/admin_token
+
+volumes:
+  database:
+  redis:
+  state:
+  policy_trust:
+  socket:
+  geo_cache:
+  intel:
+  rendered:
+  telemetry:
+  event_buffer:
+
+networks:
+  edge: {}
+  management: {}
+  storage: {internal: true}
+  enforcement: {internal: true}
+  catalog: {internal: true}
+  forum: {internal: true}

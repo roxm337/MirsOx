@@ -1,0 +1,75 @@
+upstream waf_checks {
+    server unix:/run/waf/agent.sock;
+    keepalive 32;
+    keepalive_timeout 10s;
+    keepalive_requests 1000;
+}
+
+server_tokens off;
+log_format decisions escape=json '{"site":"$server_name","id":"$request_id","status":$status,"reason":"$decision","duration":$request_time}';
+access_log /dev/stdout decisions;
+# Separate private socket. Never send request targets, headers, or payloads.
+log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$request_method","route":"$route_id","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec}';
+log_format readiness '{"ready":$status}';
+access_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=edge event;
+# Connector warnings include matched data. Send only to the private, in-memory
+# decoder. Keep the existing critical stderr threshold.
+error_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=crs info;
+error_log /dev/stderr crit;
+client_max_body_size 1m;
+client_header_timeout 10s;
+send_timeout 30s;
+limit_req_zone "$server_name:$binary_remote_addr" zone=visitor:10m rate=40r/s;
+limit_conn_zone "$server_name:$binary_remote_addr" zone=connections:10m;
+limit_conn_status 429;
+limit_req_status 429;
+
+# Keep the original escaped path separate from query parameters.
+map $request_uri $waf_path {
+    ~^([^?]+) $1;
+    default "";
+}
+map $http_accept $waf_html {
+    default 0;
+    ~*text/html 1;
+}
+map $http_cookie $waf_pass {
+    default "";
+    "~(?:^|; *)__Host-waf_clearance=([a-f0-9.]+)(?:;|$)" $1;
+}
+map $http_cookie $origin_cookie {
+    default $http_cookie;
+    "~^__Host-waf_clearance=[^;]*(?:; *)?(.*)$" $1;
+    "~^(.+); *__Host-waf_clearance=[^;]*(.*)$" $1$2;
+}
+map $http_upgrade $ws {
+    default "";
+    ~*^websocket$ websocket;
+}
+map $upgrade_to $upstream_connection {
+    default "";
+    websocket upgrade;
+}
+# Reject ambiguous separators, double decoding, dot paths and repeated slashes.
+map $request_uri $ambiguous {
+    default 0;
+    ~*^[^?]*(%2f|%5c|%25|%2e|%00|//|\\x5c) 1;
+    ~^[^?]*/[.][.]?(/|[?]|$) 1;
+    # nginx ends the path here. The rule engine and some origins do not.
+    "~^[^?]*#" 1;
+}
+# Refused unless a site sets path_parameters = true.
+map $request_uri $path_parameters {
+    default 0;
+    "~*^[^?]*(;|%3b)" 1;
+}
+map $retry $retry_seconds {
+    default "";
+    "~^[1-9][0-9]{0,3}$" $retry;
+}
+server {
+    listen 8443 ssl default_server;
+    ssl_reject_handshake on;
+    return 421;
+}
+include /rendered/sites.conf;
