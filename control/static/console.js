@@ -1,0 +1,1896 @@
+import {
+  icon,
+  escape as h,
+  num,
+  stamp,
+  reasons,
+  actionNames,
+  badge,
+  intervalLabel,
+  summary,
+} from "./visuals.js";
+const $ = (id) => document.getElementById(id);
+const pages = {
+  overview: "Security overview",
+  events: "Traffic explorer",
+  bots: "Bot analytics",
+  geography: "Attack map",
+  incidents: "Incidents",
+  policies: "Security policies",
+  bans: "IP bans",
+  feeds: "IP intelligence",
+  health: "System health",
+  audit: "Audit log",
+  reports: "Security reports",
+};
+const labels = {
+  malicious: "Malicious IP reputation",
+  bots: "Bots & scripted clients",
+  vpn: "VPN networks",
+  proxy: "Public proxies",
+  tor: "Tor exits",
+};
+const times = {
+  "15m": "Last 15 minutes",
+  "1h": "Last hour",
+  "24h": "Last 24 hours",
+  "7d": "Last 7 days",
+};
+const binWidth = { "15m": 15000, "1h": 60000, "24h": 1440000, "7d": 10080000 };
+let session, token = "",
+  operator = false,
+  sites = [],
+  site,
+  page = "overview",
+  range = "1h",
+  filters = {},
+  live = true;
+let snapshot,
+  records = [],
+  history = [],
+  offset = 0,
+  closed = false,
+  serial = 0,
+  loading = false,
+  dirty = false,
+  busy = false,
+  toastTimer;
+const options = (entries, current) =>
+  Object.entries(entries)
+    .map(
+      ([k, v]) =>
+        `<option value="${h(k)}" ${k === current ? "selected" : ""}>${h(v)}</option>`,
+    )
+    .join("");
+const empty = (name, msg) => `<div class="empty">${icon(name)}${h(msg)}</div>`;
+const table = (heads, rows) =>
+  `<div class="scroll"><table><thead><tr>${heads.map((t) => `<th>${h(t)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+const heading = (title, sub) => `<h2>${h(title)}</h2><p>${h(sub)}</p>`;
+const pair = (key, value) =>
+  `<div class="row"><span class="muted">${h(key)}</span><b>${h(value)}</b></div>`;
+const routeName = (id) =>
+  site.routes.find((r) => r.id === id)?.path || (id === "-" ? "Unmatched" : id);
+const path = (suffix) => `sites/${site.id}${suffix}`;
+const eventQuery = (limit = 30) =>
+  new URLSearchParams({
+    window: range,
+    ...filters,
+    limit,
+    ...(history.length ? { before: history.at(-1) } : {}),
+  });
+const on = (id, fn) => $(id).addEventListener("click", fn);
+
+async function api(url, method = "GET", data) {
+  const res = await fetch("/v1/" + url, {
+    method,
+    body: data ? JSON.stringify(data) : undefined,
+    headers: {
+      ...(token ? { Authorization: "Bearer " + token } : {}),
+      "Content-Type": "application/json",
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (res.status === 401 && !$("app").hidden) location.reload();
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const detail = err.detail;
+    if (Array.isArray(detail))
+      throw Error(
+        detail
+          .map((e) => e.loc.slice(1).join(" · ") + " — " + e.msg)
+          .join(". "),
+      );
+    throw Error(detail || "The management API is unavailable.");
+  }
+  return res.status === 204 ? null : res.json();
+}
+function toast(text) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 4200);
+}
+function notice(text) {
+  $("notice").textContent = text;
+  $("notice").hidden = !text;
+}
+function countryCredit() {
+  return site.geo?.dbip_country || site.geo?.dbip_asn
+    ? '<footer class="countryCredit"><a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a> · Lite · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></footer>'
+    : "";
+}
+function drawer(title, content) {
+  $("dialogTitle").textContent = title;
+  $("detail").innerHTML = content + countryCredit();
+  $("dialogError").textContent = "";
+  if (!$("drawer").open) $("drawer").showModal();
+  $("drawer").scrollTop = 0;
+}
+function showMenu(open) {
+  $("sidebar").classList.toggle("show", open);
+  $("scrim").hidden = !open;
+}
+function navigation() {
+  document.querySelector(".content > .countryCredit")?.remove();
+  $("view").insertAdjacentHTML("afterend", countryCredit());
+  $("nav").innerHTML = Object.entries({
+    Monitor: ["overview", "events", "bots", "geography", "incidents"],
+    Protection: ["policies", "bans", "feeds"],
+    Operations: ["reports", "health", "audit"],
+  })
+    .map(
+      ([group, links]) =>
+        `<h3>${group}</h3>${links
+          .filter((key) => operator || !["bans", "audit"].includes(key))
+          .map(
+            (k) =>
+              `<button data-page="${k}" ${k === page ? 'aria-current="page"' : ""}>${icon(k)}${k === "overview" ? "Overview" : pages[k]}${k === "incidents" ? '<small id="openCount" hidden></small>' : ""}</button>`,
+          )
+          .join("")}`,
+    )
+    .join("");
+  $("title").textContent = pages[page];
+  $("context").hidden = true;
+  document.title = pages[page] + " · " + site.host + " · MirsOx";
+  const timeRanges = `<div class="ranges" role="group" aria-label="Time range">
+    ${Object.entries(times)
+      .map(
+        ([id, label]) =>
+          `<button data-range="${id}" title="${label}" aria-pressed="${id === range}">${id}</button>`,
+      )
+      .join("")}
+  </div>`;
+  const timeControls =
+    timeRanges +
+    `<button id="export">${icon("download")}Export events</button>`;
+  $("tools").innerHTML =
+    {
+      overview: timeControls,
+      reports: `<div class="ranges" role="group" aria-label="Report window">${["24h", "7d"].map((key) => `<button data-period="${key}" aria-pressed="${!filters.archive && key === reportWindow}">${key}</button>`).join("")}</div><button id="reportCsv" disabled>Export CSV</button><button id="reportPrint" disabled>Print / PDF</button>`,
+      events: timeControls,
+      bots: timeRanges,
+      geography: timeRanges,
+      incidents: `<button id="thresholds">Alert rules</button><select id="queue" aria-label="Incident status">${options({ active: "Active incidents", closed: "Resolved incidents" }, closed ? "closed" : "active")}</select>`,
+      bans: `<button class="primary" data-ban="">${icon("plus")}Ban an IP</button>`,
+      policies: `<button id="versions">${icon("audit")}Revision history</button>`,
+      feeds: `${operator ? '<button id="lookupIP">IP lookup</button>' : ""}<button data-page="policies">${operator ? "Edit" : "View"} filters</button>`,
+      health: '<button data-page="events">Explore traffic</button>',
+    }[page] || "";
+}
+function go(key, nextFilters = {}, changeSite = false) {
+  if (busy) return;
+  if (dirty && !confirm("Discard unpublished policy changes?")) {
+    $("site").value = site.id;
+    return;
+  }
+  if (changeSite) {
+    site = sites.find((s) => s.id === $("site").value);
+    applyRole();
+    if (!operator && ["bans", "audit"].includes(key)) key = "overview";
+    $("edgeStatus").replaceChildren();
+    $("updated").textContent = "";
+    $("alerts").classList.remove("pending");
+  }
+  dirty = false;
+  page = key;
+  filters = nextFilters;
+  records = [];
+  history = [];
+  offset = 0;
+  closed = false;
+  $("drawer").close();
+  window.scrollTo(0, 0);
+  showMenu(false);
+  $("view").innerHTML = empty("refresh", "Loading…");
+  notice("");
+  navigation();
+  reportData = null;
+  $("live").hidden = page === "reports";
+  $("pulse").hidden = page !== "overview";
+  syncStream();
+  refresh();
+}
+function eventTable(rows, overview = false) {
+  return `<section class="card tableCard eventsPanel">${overview ? `<div class="bar"><h2>Recent requests</h2><button class="link" data-page="events">View all ${icon("arrow")}</button></div>` : ""}
+ ${
+   !rows.length
+     ? empty("events", "No requests match this time range and filter.")
+     : table(
+         [
+           "Time",
+           "Client",
+           "Route",
+           "Decision",
+           "Reason",
+           "HTTP",
+           "Duration",
+           "",
+         ],
+         rows.map(
+           (e, i) =>
+             `<tr data-event="${i}"><td class="muted">${stamp(e.at)}</td><td class="mono">${h(e.address || e.client.slice(0, 10))}</td><td><span class="mono">${h(e.method)} ${h(routeName(e.route))}</span></td><td>${badge(e.action)}</td><td>${h(e.crs?.rules[0]?.category || (["custom", "monitor", "exception"].includes(e.reason) && e.rule_id) || reasons[e.reason] || e.reason)}</td><td class="mono">${e.status}</td><td>${num(e.ms)} ms</td><td><button class="icon" aria-label="Inspect request ${i + 1}">${icon("chevron")}</button></td></tr>`,
+         ),
+       )
+ }
+ </section>`;
+}
+function pagination(more, hasPrevious) {
+  return more || hasPrevious
+    ? `<div class="bar"><button id="previous" ${hasPrevious ? "" : "disabled"}>Previous</button><button id="next" ${more ? "" : "disabled"}>Next</button></div>`
+    : "";
+}
+function explorer(data) {
+  const interval = filters.bucket_end
+    ? `<input type="hidden" name="bucket_end" value="${h(filters.bucket_end)}">
+    <button type="button" id="clearInterval" title="Remove interval filter">${icon("clock")} ${h(intervalLabel(Number(filters.bucket_end), binWidth[range]))} ${icon("close")}</button>`
+    : "";
+  return `<form class="card filters" id="filters">${interval}${filters.country ? `<input type="hidden" name="country" value="${h(filters.country)}"><button id="clearCountry" type="button">${h(countryName(filters.country))} ×</button>` : ""}${filters.crawler ? `<input type="hidden" name="crawler" value="${h(filters.crawler)}"><button id="clearCrawler" type="button" title="Clear crawler filter">Crawler · ${h(filters.crawler)} ×</button>` : ""}<input id="search" name="q" aria-label="Search requests" placeholder="Client, request or rule ID, method or status" value="${h(filters.q)}" maxlength="64">
+ <select name="action" aria-label="Decision">${options({ "": "All decisions", denied: "All denials", ...Object.fromEntries(Object.entries(actionNames).slice(0, 6)) }, filters.action)}</select>
+ <select name="reason" aria-label="Reason">${options({ "": "All reasons", ...reasons }, filters.reason)}</select>
+ <select name="route" aria-label="Route">${options({ "": "All routes", ...Object.fromEntries(site.routes.map((r) => [r.id, r.path])), "-": "Unmatched" }, filters.route)}</select>
+ <input name="min_ms" type="number" min="0" max="9007199254740991" value="${h(filters.min_ms)}" placeholder="Min ms" aria-label="Minimum duration in milliseconds">
+ <button class="primary">${icon("search")}Apply</button><button type="button" class="quiet" data-page="events">Reset</button></form>
+ <div class="events" id="results">${eventTable(data.events)}${pagination(data.more, history.length)}</div>`;
+}
+function incidentForm(e) {
+  return `<form class="stack" id="triage" data-id="${h(e.request_id)}">
+ <h3>${e.state ? "Incident review" : "Open an incident"}</h3>
+ <label>Status<select name="state">${options({ open: "Open", reviewing: "In review", resolved: "Resolved" }, e.state)}</select></label>
+ <label>Investigation notes<textarea maxlength="500" name="note" placeholder="What happened? Do not include secrets.">${h(e.note)}</textarea></label>
+ <button class="primary">${e.state ? "Save incident" : "Create incident"}</button></form>`;
+}
+function crsEvidence(e) {
+  if (!e.crs)
+    return e.reason === "inspection"
+      ? '<p class="muted">No matching CRS evidence was recorded for this request.</p>'
+      : "";
+  const severity = [
+    "Emergency",
+    "Alert",
+    "Critical",
+    "Error",
+    "Warning",
+    "Notice",
+    "Info",
+    "Debug",
+  ];
+  const { score, blocking_rule, rules } = e.crs;
+  const strikes =
+    e.crs_strikes == null
+      ? ""
+      : pair("Confirmed blocks in 15 min", num(e.crs_strikes)) +
+        '<p class="muted">For this client and site, ending at this request.</p>';
+  return `<section class="crsEvidence">
+    <h3>OWASP CRS evidence</h3>
+    ${pair("Inbound anomaly score", score)}
+    ${pair("Blocking rule", blocking_rule)}
+    ${strikes}
+    ${
+      rules.length
+        ? table(
+            ["Rule", "Category", "Severity"],
+            rules.map(
+              (r) =>
+                `<tr><td class="mono">${h(r.id)}</td><td>${h(r.category)}</td><td>${h(severity[r.severity])}</td></tr>`,
+            ),
+          )
+        : '<p class="muted">Individual rule details unavailable.</p>'
+    }
+  </section>`;
+}
+
+function botAnalytics({ groups }) {
+  const total = groups.reduce((sum, g) => sum + g.total, 0);
+  const unlisted = groups.find((g) => g.source === "unlisted")?.total || 0;
+  const denied = groups.reduce((sum, g) => sum + g.denied, 0);
+  const ai = groups.reduce((sum, g) => sum + (g.ai_provider ? g.total : 0), 0);
+  const cards = [
+    ["Recorded bot traffic", total, "all"],
+    ["Publisher IP match", total - unlisted, "listed"],
+    ["No list match", unlisted, "unlisted"],
+    ["Denied", denied, "denied"],
+  ];
+  return `<div class="metrics">${cards.map(([label, value, key]) => `<button class="card metric botMetric" data-crawler="${key}"><span>${label}</span><strong>${num(value)}</strong><small>Explore requests →</small></button>`).join("")}</div>
+ <section class="card"><h2>AI provider networks</h2>
+ <p>${num(ai)} requests matched published IP ranges from OpenAI, Anthropic or Perplexity. An address match alone cannot confirm the software or purpose of a request.</p></section>
+ <section class="card tableCard"><div class="bar"><h2>Recorded crawler sources</h2><button class="link" data-group="bots">View IP lists</button></div>
+ ${
+   groups.length
+     ? table(
+         ["Source", "Requests", "Clients", "Denied", "Latest request"],
+         groups.map(
+           (g) =>
+             `<tr><td><button class="link" data-crawler="${h(g.source)}">${h(g.source === "unlisted" ? "No list match" : g.label)}</button> ${g.ai_provider ? badge("observed", "AI provider") : ""}</td><td>${num(g.total)}</td><td>${num(g.clients)}</td><td>${num(g.denied)}</td><td>${stamp(g.last)}</td></tr>`,
+         ),
+       )
+     : empty("bots", "No recorded bot activity in this period.")
+ }</section>
+ <small>Includes requests with a recorded crawler IP list or a bot filter decision. Other rules can take priority. Each request appears once.</small>`;
+}
+function lookupForm() {
+  drawer(
+    "IP lookup",
+    `<form id="lookup" class="stack">
+ <p>Check current IP lists, local network data and bans for ${h(site.host)}.</p>
+ <label>IPv4 or IPv6 address<input required name="address" autocomplete="off" maxlength="45" spellcheck="false"></label>
+ <button class="primary">Look up address</button></form>`,
+  );
+}
+function ipEvidence({ address, intel, ban_seconds }) {
+  if (!address)
+    return operator ? "<p>The one-hour address record is unavailable.</p>" : "";
+  const field = (key, value) =>
+    value ?? (intel.databases[key] ? "No match" : "Database not loaded");
+  return `<section>
+ ${pair("Address", address)}
+ ${pair("Site ban", ban_seconds == null ? "Status unavailable" : ban_seconds > 0 ? "Active · " + num(ban_seconds) + "s remaining" : "No active ban")}
+ ${
+   intel
+     ? `${pair("Country", field("country", intel.country))}${pair("ASN", field("asn", intel.asn))}${intel.organization ? pair("Network organization", intel.organization) : ""}
+ ${pair("Current feed matches", intel.active ? intel.sources.map((s) => s.label).join(", ") || "No match" : "No active feeds")}
+ <small>Checked ${stamp(intel.checked * 1000)} against ${num(intel.active)} active feeds. Results may differ from earlier requests.</small>`
+     : "<p>Current IP intelligence unavailable.</p>"
+ }
+ </section>
+ ${ban_seconds === 0 ? `<button class="danger" data-ban="${h(address)}">Ban IP</button>` : ""}`;
+}
+async function investigate(reference) {
+  const c = await api(path("/clients/" + encodeURIComponent(reference)));
+  drawer(
+    "Client activity",
+    `<div class="stack">
+ <div><h3>${h(site.host)} · Last 7 days</h3>
+ ${pair("Client reference", reference)}${pair("Retained requests", num(c.total))}${pair("Denied", num(c.denied))}
+ ${pair("Confirmed CRS blocks", num(c.crs))}${pair("Active incidents", num(c.incidents))}
+ ${pair("First seen", stamp(c.first))}${pair("Last seen", stamp(c.last))}</div>
+ ${ipEvidence(c)}
+ <section><h3>Latest requests</h3>
+ ${c.events
+   .map(
+     (
+       e,
+     ) => `<div class="row"><div><button class="link" data-request="${h(e.request_id)}">${stamp(e.at)}</button>
+ <small>${h(e.method)} ${h(routeName(e.route))} · ${h(reasons[e.reason] || e.reason)}${e.state ? " · " + h(actionNames[e.state]) : ""}</small></div>${badge(e.action, e.status)}</div>`,
+   )
+   .join("")}</section>
+ <button data-client="${h(reference)}">All related requests</button></div>`,
+  );
+}
+
+function inspect(e) {
+  const actions = `<div class="cluster actions">
+ ${e.client ? `<button data-investigate="${h(e.client)}">Investigate client</button><button data-client="${h(e.client)}">Related requests</button>` : ""}
+ ${e.address && operator ? `<button class="danger" data-ban="${h(e.address)}">Ban IP</button>` : ""}</div>`;
+  drawer(
+    e.state ? "Incident review" : "Request details",
+    `<div class="stack">
+ ${
+   e.at
+     ? `<div class="bar">${badge(e.action)}<span>${stamp(e.at)}</span></div>
+ <div>${pair("Site", site.host)}${pair("Route", e.method + " " + routeName(e.route))}${pair("Reason", reasons[e.reason])}${e.rule_id ? pair("Firewall rule", e.rule_id) : ""}${e.bot_source ? pair("Published crawler IP list", e.bot_source) : e.reason === "bots" ? pair("Crawler IP list", "No confirmed match") : ""}${e.country ? pair("Recorded country", countryName(e.country)) : ""}${pair("HTTP status", e.status)}${pair("Duration", e.ms + " ms")}${pair("Client reference", e.client)}${e.address ? pair("Peer IP", e.address) : ""}${pair("Request ID", e.request_id)}</div>${riskEvidence(e)}${crsEvidence(e)}${actions}`
+     : pair("Expired request", e.request_id)
+ }
+ ${operator ? incidentForm(e) : e.state ? `<p>${h(e.note)}</p>` : ""}</div>`,
+  );
+}
+function incidents(rows) {
+  return `<section class="card tableCard"><div class="bar"><h2>${closed ? "Resolved" : "Active"} incidents</h2><button class="link" data-page="events">Review requests ${icon("arrow")}</button></div>
+ ${
+   !rows.length
+     ? empty(
+         "incidents",
+         closed
+           ? "No resolved incidents."
+           : "No active incidents. Open a request to start an investigation.",
+       )
+     : table(
+         ["Updated", "Status", "Reason", "Notes", ""],
+         rows
+           .slice(0, 50)
+           .map(
+             (e, i) =>
+               `<tr data-event="${i}"><td>${stamp(e.updated)}</td><td>${badge(e.state)}</td><td>${h(reasons[e.reason] || "Request expired")}</td><td class="wrap">${h(e.note || "—")}</td><td><button class="link">Review ${icon("arrow")}</button></td></tr>`,
+           ),
+       )
+ }</section>${pagination(rows.length > 50, offset)}`;
+}
+
+function bans(rows) {
+  return `<section class="card tableCard"><div class="bar"><h2>Active bans</h2><small>Expires automatically · ${h(site.host)}</small></div>
+ ${
+   rows.length
+     ? table(
+         ["IP address", "Expires", "Operator note", ""],
+         rows
+           .slice(0, 50)
+           .map(
+             (r) =>
+               `<tr><td class="mono">${h(r.network || r.address)}</td><td>${stamp(r.expires * 1000)}</td><td class="wrap">${h(r.note || "—")}</td><td><button class="link" data-lift="${h(r.address)}">Lift ban</button></td></tr>`,
+           ),
+       )
+     : empty("bans", "No active manual bans for this site.")
+ }</section>${pagination(rows.length > 50, offset)}`;
+}
+function banForm(ip) {
+  drawer(
+    "Ban an IP",
+    `<form id="ban" class="stack"><p>Block new requests to <strong>${h(site.host)}</strong>. Check for shared addresses before blocking a gateway or office network. An IPv6 ban covers the whole /64 network.</p>
+ <label>IP address<input name="address" required value="${h(ip)}" maxlength="45" placeholder="192.0.2.50" pattern="[0-9a-fA-F:.]+"></label>
+ <label>Duration<select name="seconds">${options({ 900: "15 minutes", 3600: "1 hour", 86400: "1 day", 604800: "7 days", 2592000: "30 days" }, "3600")}</select></label>
+ <label>Reason<textarea name="note" maxlength="160" required placeholder="Why are you blocking this address?"></textarea></label>
+ <button class="danger">Ban IP</button></form>`,
+  );
+}
+function audit(rows) {
+  return `<section class="card tableCard"><div class="bar"><h2>Operator actions</h2><small>90-day retention</small></div>
+ ${
+   rows.length
+     ? table(
+         ["Time", "Account", "Operation", "Subject", "Details"],
+         rows
+           .slice(0, 50)
+           .map(
+             (e) =>
+               `<tr><td>${stamp(e.at)}</td><td>${h(e.actor || "—")}</td><td>${h(e.operation)}</td><td class="mono">${h(e.subject)}</td><td class="wrap">${h(e.detail || "—")}</td></tr>`,
+           ),
+       )
+     : empty("audit", "No operator changes recorded yet.")
+ }</section>${pagination(rows.length > 50, history.length)}`;
+}
+function feedList(data) {
+  const items = Object.entries(data.sources);
+  const groups = {
+    malicious: "Malicious IPs",
+    proxy: "Proxies",
+    tor: "Tor",
+    vpn: "VPNs",
+    bots: "Bots",
+  };
+  const selected = filters.group;
+  const enabled = items.filter(([, s]) => s.enabled);
+  const active = enabled.filter(([, s]) => s.active);
+  const count = (key) =>
+    active.filter(([, s]) => !key || key === s.group).length;
+  const category = (key, label) =>
+    `<button data-group="${key}" aria-pressed="${(selected || "") === key}">${h(label)} <b>${count(key)}</b></button>`;
+  const cadence = (seconds) =>
+    seconds < 3600 ? seconds / 60 + " min" : seconds / 3600 + " h";
+  const when = (t) => (t ? stamp(t * 1000) : "—");
+  const rows = items
+    .filter(([, s]) => !selected || s.group === selected)
+    .map(([key, s]) => {
+      const state = !s.enabled
+        ? "Disabled"
+        : s.active
+          ? s.error
+            ? "Cached"
+            : "Active"
+          : s.fresh
+            ? "Unconfirmed"
+            : s.updated
+              ? "Expired"
+              : s.error
+                ? "Unavailable"
+                : "Pending";
+      const mode = snapshot.policy.filters[s.group];
+      return `<tr><td><b>${h(s.label)}</b><small>${h(groups[s.group])} · ${h(key)}</small></td>
+      <td>${badge(!s.enabled ? "off" : s.active && !s.error ? "ok" : "warning", state)}
+      ${s.error ? `<small>${h(s.error)}</small>` : ""}</td>
+      <td>${num(s.ranges)}</td>
+      <td title="Last change to ranges · ${when(s.changed)}">${when(s.updated)}
+      <small>${s.published ? "Source · " + when(s.published) : "Changed · " + when(s.changed)}</small></td>
+      <td>${when(s.next_check)}<small>${cadence(s.interval)} interval</small></td>
+      <td>${badge(mode === "block" ? "blocked" : mode === "observe" ? "observed" : "off", mode)}</td></tr>`;
+    });
+  return `<section class="card tableCard feedPanel"><div class="bar"><h2>Reputation sources</h2>
+    ${badge(enabled.length && active.length === enabled.length && !active.some(([, s]) => s.error) ? "ok" : "warning", enabled.length ? active.length + " of " + enabled.length + " loaded" : "Downloads disabled")}</div>
+    <div class="categories">${
+      category("", "All") +
+      Object.entries(groups)
+        .map(([k, v]) => category(k, v))
+        .join("")
+    }</div>
+    ${table(["Source", "Agent status", "Ranges", "Last verified", "Next check", "Site policy"], rows)}</section>
+    <p>Active sources are confirmed by the agent. Cached sources still apply while the download retries. Counts can overlap. A site policy can observe or ignore matches even when the source is active.</p>`;
+}
+function enforcementPanel(resources) {
+  const e = resources.agent?.enforcement;
+  const g = resources.collector?.gateway;
+  const mean = (t) =>
+    t?.count ? (t.micros / t.count / 1000).toFixed(3) + " ms" : "—";
+  const pressure = e && (e.queued > 0 || e.active >= e.limit);
+  const capacity = (used, limit) =>
+    limit ? num(used) + " / " + num(limit) : "Disabled";
+  return `<section class="card settings resourcePanel">
+  <div class="bar"><h2>Request diagnostics</h2>${
+    !e
+      ? badge("warning", "Agent unavailable")
+      : pressure
+        ? badge("warning", "At capacity")
+        : badge("ok", "Capacity available")
+  }</div>
+  <p>All sites · Current check counts and average times since each service started.</p>
+  <div class="pair">
+    <div><h3>Enforcement agent</h3>
+    ${pair("Active checks", e ? capacity(e.active, e.limit) : "—")}
+    ${pair("Waiting checks", e ? capacity(e.queued, e.queue_limit) : "—")}
+    ${pair("Admission wait", mean(e?.wait))}
+    ${pair("Execution including Redis", mean(e?.execution))}
+    ${pair("Redis quota call", mean(e?.redis))}</div>
+    <div><h3>Gateway</h3>
+    ${pair("Request duration", mean(g?.request))}
+    ${pair("Authorization round trip", mean(g?.authorization))}
+    ${pair("Round trip outside agent", mean(g?.outside_agent))}
+    ${pair("Origin response", mean(g?.origin))}
+    ${pair("Other request time", mean(g?.remaining))}</div>
+  </div>
+  <p>Other request time excludes authorization and origin time. It includes client transfers. Gateway timings are estimates with millisecond resolution.</p>
+  <div class="pair">
+    <div><h3>Agent failures</h3>
+    ${pair("Queue full", num(e?.full))}
+    ${pair("Queue deadline", num(e?.queue_timeouts))}
+    ${pair("Decision deadline", num(e?.timeouts))}
+    ${pair("Redis errors", num(e?.redis_errors))}
+    ${pair("Invalid checks", num(e?.invalid))}</div>
+    <div><h3>Gateway check failures</h3>
+    ${pair("Timeouts · 504", num(g?.timeouts))}
+    ${pair("Bad gateway · 502", num(g?.connection_errors))}
+    <small>Agent and gateway counters can overlap. A dash means no sample is available.</small></div>
+  </div></section>`;
+}
+
+function resourcePanel(r) {
+  if (session.all_sites === false) return empty("health", "Deployment metrics require access to all sites.");
+  if (!r) return empty("health", "Resource samples unavailable.");
+  const mib = (n) => (n == null ? "—" : (n / 1048576).toFixed(1) + " MiB");
+  const duration = (n) =>
+    n == null ? "Unavailable" : (n * 1000).toFixed(2) + " ms";
+  const cpu = (n) => (n == null ? "—" : (n * 100).toFixed(2) + "%");
+  const rows = [
+    ["Enforcement agent", r.agent],
+    ["Control service", r.control],
+    ["Event collector", r.collector],
+  ];
+  const usage = (n, limit) =>
+    limit && n != null
+      ? `<meter min="0" max="${limit}" value="${n}" aria-label="Memory usage"></meter>${mib(n)} / ${mib(limit)}`
+      : mib(n);
+  return `<section class="card settings resourcePanel">
+ <div class="bar"><h2>Resource usage</h2><small>All sites · ${stamp(r.measured * 1000)}</small></div>
+ <p>Container totals include all sites. CPU at 100% uses one core. A dash indicates a missing sample.</p>
+ <div class="resourceGrid">${rows
+   .map(
+     ([label, sample]) => `<div><h3>${label}</h3>
+ ${sample ? `<strong>${cpu(sample.cpu_cores)} <small>CPU</small></strong><div>${usage(sample.memory_bytes, sample.limit_bytes)} memory</div><small>Sampled ${stamp(sample.at * 1000)}</small>` : badge("warning", "No recent heartbeat")}</div>`,
+   )
+   .join("")}</div>
+ <div class="pair dependencies">
+ <div><div class="bar"><h3>Redis</h3>${badge(r.redis_seconds == null ? "warning" : "ok", duration(r.redis_seconds))}</div>
+ <small>Memory used</small><div>${usage(r.redis_bytes, r.redis_limit)}</div></div>
+ <div><div class="bar"><h3>PostgreSQL</h3>${badge(r.postgres_seconds == null ? "warning" : "ok", duration(r.postgres_seconds))}</div>
+ <small>Control service connections</small><div>${num(r.pool_busy)} of ${num(r.pool_max)} busy · ${num(r.pool_waiting)} waiting</div></div>
+ </div>
+ <div class="bar"><h3>Traffic event buffer</h3>${!r.buffer ? badge("warning", "No recent sample") : r.buffer.pending ? badge("warning", num(r.buffer.pending) + " pending") : badge("ok", "Empty")}</div>
+ ${r.buffer ? `<div>${usage(r.buffer.bytes, r.buffer.limit)} on disk</div>
+ <div>${num(r.buffer.replayed)} replayed · ${num(r.buffer.dropped)} dropped · ${num(r.buffer.errors)} buffer errors</div>
+ <small>Replay omits raw addresses. Counts exclude events lost before collection.</small>` : ""}
+ <small>Probe times include connection waits. They measure the control service’s connection to each dependency.</small></section>${enforcementPanel(r)}`;
+}
+
+function databaseStatus(data) {
+  if (!data) return pair("Local IP databases", "Agent unavailable");
+  const g = data.loaded;
+  const version = (dbip, label, epoch) =>
+    (dbip ? "DB-IP " + label + " Lite" : label) +
+    " · " +
+    new Date(epoch * 1000).toISOString().slice(0, 10);
+  return (
+    (g.country
+      ? pair(
+          "Country database",
+          version(g.dbip_country, "Country", g.country_epoch),
+        )
+      : "") +
+    (g.asn
+      ? pair("ASN database", version(g.dbip_asn, "ASN", g.asn_epoch))
+      : "") +
+    (g.dbip_country || g.dbip_asn
+      ? pair("DB-IP updates", data.updates ? "Automatic · monthly" : "Off")
+      : "") +
+    (!g.asn && !g.country ? pair("Local IP databases", "None loaded") : "")
+  );
+}
+function health(o, s, { feeds, resources, databases }) {
+  const check = (name, ok, detail) =>
+    `<div class="row"><div><h3>${h(name)}</h3><small>${h(detail)}</small></div>${badge(ok ? "ok" : "warning", ok ? "Healthy" : "Check")}</div>`;
+  const rows = Object.values(feeds.sources).filter((s) => s.enabled),
+    active = rows.filter((a) => a.active).length;
+  return `${resourcePanel(resources)}<div class="pair">
+ <section class="card settings">${heading("Service status", "Based on the latest probes and heartbeats.")}
+ ${check("Gateway", o.health?.ready && o.health.probing, "Last probe · " + stamp(o.health?.probe))}
+ ${check("Rust agent", s.agent_revision === s.revision, "Active revision " + (s.agent_revision ?? "unknown") + " / desired " + s.revision)}
+ ${check("Event collector", o.health?.collecting, "Last heartbeat · " + stamp(o.health?.beat))}
+ ${check("Reputation feeds", active === rows.length && !rows.some((s) => s.error), rows.length ? active + " of " + rows.length + " loaded" + (rows.some((s) => s.error) ? " · Refresh delayed" : "") : "Downloads disabled")}</section>
+ <section class="card settings">${heading("Site configuration", site.host)}
+ ${pair("Display name", s.profile?.name || site.host)}${pair("Responsible team", s.profile?.team || "Unassigned")}
+ ${operator ? `<button id="editSite" data-revision="${s.profile?.revision || 0}" data-name="${h(s.profile?.name || "")}" data-team="${h(s.profile?.team || "")}">Edit site profile</button>` : ""}
+ ${pair("CRS automatic bans", site.crs_bans ? site.crs_bans.threshold + " blocks / 15 min · " + site.crs_bans.seconds + "s to " + site.crs_bans.max_seconds + "s" : "Off · observation only")}
+ ${session.all_sites === false ? "" : databaseStatus(databases)}
+ ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
+ ${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
+ ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP"))).join("")}
+ <div class="row"><button data-page="policies">Review policies</button></div></section></div>`;
+}
+function revision(s) {
+  return s.agent_revision === s.revision
+    ? badge("ok", "Revision " + s.revision + " applied")
+    : badge("warning", "Waiting for revision " + s.revision);
+}
+let crawlerOptions = {};
+function ruleEditor(r = {}) {
+  const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+  const expiry = r.expires
+    ? new Date(r.expires * 1000).toISOString().slice(0, 19)
+    : "";
+  const exempt = r.action === "except";
+  return `<article class="ruleRow">
+    <div class="bar">
+      <strong>Rule <span class="ruleNumber"></span></strong>
+      ${
+        operator
+          ? `<div class="cluster">
+        <button type="button" data-edit-rule="up">Move up</button>
+        <button type="button" data-edit-rule="down">Move down</button>
+        <button type="button" data-edit-rule="remove">Remove</button>
+      </div>`
+          : ""
+      }
+    </div>
+    <div class="ruleGrid">
+      <label>Rule ID<input name="rule_id" placeholder="review-login" required pattern="[a-z][a-z0-9\\-]{0,31}" maxlength="32" value="${h(r.id || "")}"></label>
+      <label>Action<select name="rule_action">${options({ observe: "Observe", monitor: "Identify monitor (CIDR + UA)", block: "Block", except: "Exempt one filter" }, r.action || "observe")}</select></label>
+      <label>Route<select name="rule_route" ${exempt ? "required" : ""}>${options({ "": "All routes", ...Object.fromEntries(site.routes.map((x) => [x.id, x.path + " · " + x.id])) }, r.route)}</select></label>
+      <label>Method<select name="rule_method">${options({ "": "Any method", ...Object.fromEntries(methods.map((m) => [m, m])) }, r.method)}</select></label>
+      <label>Path prefix<input name="rule_path" placeholder="/admin" maxlength="200" value="${h(r.path || "")}"></label>
+      <label>Client IP or CIDR<input name="rule_network" ${r.action === "monitor" ? "required" : ""} placeholder="192.0.2.1/32" value="${h(r.network || "")}"></label>
+      <label>Country code<input name="rule_country" pattern="[A-Za-z]{2}" maxlength="2" placeholder="${site.geo?.country ? "Two letters, e.g. MA" : "Database not loaded"}" ${site.geo?.country ? "" : "disabled"} value="${h(r.country || "")}"></label>
+      <label>ASN<input type="number" min="1" max="4294967295" name="rule_asn" placeholder="${site.geo?.asn ? "Network number" : "Database not loaded"}" ${site.geo?.asn ? "" : "disabled"} value="${h(r.asn || "")}"></label>
+      <label>Content-Type<input name="rule_content_type" placeholder="application/json" maxlength="128" value="${h(r.content_type || "")}"></label>
+      <label>Accept includes<input name="rule_accept" placeholder="text/html" maxlength="128" value="${h(r.accept || "")}"></label>
+      <label>User-Agent contains<input name="rule_user_agent" ${r.action === "monitor" ? "required" : ""} placeholder="Case-sensitive text" maxlength="128" value="${h(r.user_agent || "")}"></label>
+      <label>Crawler IP list<select name="rule_bot_source">${options({ "": "Any client", ...crawlerOptions }, r.bot_source)}</select></label>
+      <label>Expires (UTC)<input type="datetime-local" step="1" name="rule_expires" ${exempt ? "required" : ""} value="${expiry}"></label>
+      <label data-exempt ${exempt ? "" : "hidden"}>Exempt filter<select name="rule_except">${options(labels, r.except || "bots")}</select></label>
+      <label data-exempt ${exempt ? "" : "hidden"}>Owner<input name="rule_owner" maxlength="100" ${exempt ? "required" : ""} value="${h(r.owner || "")}"></label>
+    </div>
+    <small data-exempt ${exempt ? "" : "hidden"}>Specify a route, owner, expiry and client network. For Bots, a published crawler IP list can replace the network. Bans, quotas and CRS checks still apply.</small>
+  </article>`;
+}
+
+function readRules() {
+  return Array.from(document.querySelectorAll("#ruleList .ruleRow"), (row) => {
+    const value = (key) =>
+      row.querySelector(`[name="rule_${key}"]`).value || null;
+    let network = value("network")?.trim() || null;
+    if (network && !network.includes("/"))
+      network += network.includes(":") ? "/128" : "/32";
+    const action = value("action");
+    return {
+      id: value("id"),
+      action,
+      route: value("route"),
+      method: value("method"),
+      country: value("country")?.toUpperCase() || null,
+      asn: Number(value("asn")) || null,
+      path: value("path"),
+      network,
+      content_type: value("content_type"),
+      accept: value("accept"),
+      user_agent: value("user_agent"),
+      bot_source: value("bot_source"),
+      except: action === "except" ? value("except") : null,
+      owner: action === "except" ? value("owner") : null,
+      expires: value("expires")
+        ? Date.parse(value("expires") + "Z") / 1000
+        : null,
+    };
+  });
+}
+
+function ruleSummary(r) {
+  if (!r) return "None";
+  return [
+    r.id,
+    r.action,
+    r.route,
+    r.method,
+    r.path,
+    r.network,
+    r.country && "Country " + r.country,
+    r.asn && "AS" + r.asn,
+    r.content_type && "Content-Type " + r.content_type,
+    r.accept && "Accept includes " + r.accept,
+    r.user_agent && "UA contains " + r.user_agent,
+    r.bot_source && "IP list " + r.bot_source,
+    r.except,
+    r.owner && "Owner " + r.owner,
+    r.expires && new Date(r.expires * 1000).toISOString(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function syncRuleButtons() {
+  const rows = Array.from($("ruleList").children);
+  $("ruleCount").textContent = rows.length + " / 64";
+  if (!operator) return;
+  $("addRule").disabled = rows.length >= 64;
+  rows.forEach((row, i) => {
+    row.querySelector('[data-edit-rule="up"]').disabled = i === 0;
+    row.querySelector('[data-edit-rule="down"]').disabled =
+      i === rows.length - 1;
+  });
+}
+
+$("app").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-edit-rule]");
+  if (!btn || !operator || busy) return;
+  const row = btn.closest(".ruleRow");
+  const list = $("ruleList");
+  switch (btn.dataset.editRule) {
+    case "add":
+      list.insertAdjacentHTML("beforeend", ruleEditor());
+      list.lastElementChild.querySelector('[name="rule_id"]').focus();
+      break;
+    case "remove":
+      row.remove();
+      break;
+    case "up":
+      list.insertBefore(row, row.previousElementSibling);
+      break;
+    case "down":
+      list.insertBefore(row.nextElementSibling, row);
+      break;
+  }
+  dirty = true;
+  syncRuleButtons();
+});
+$("app").addEventListener("change", (e) => {
+  if (!e.target.matches('.ruleRow [name="rule_action"]')) return;
+  const row = e.target.closest(".ruleRow");
+  const exempt = e.target.value === "except";
+  for (const key of ["network", "user_agent"])
+    row.querySelector(`[name="rule_${key}"]`).required = e.target.value === "monitor";
+  row.querySelectorAll("[data-exempt]").forEach((el) => (el.hidden = !exempt));
+  for (const key of ["expires", "owner", "route"])
+    row.querySelector(`[name="rule_${key}"]`).required = exempt;
+});
+
+const defenseDefaults = {
+  mode: "off",
+  threshold: 60,
+  attack_until: 0,
+  routes: [],
+};
+function defenseEditor(d = defenseDefaults) {
+  const active = d.attack_until * 1000 > Date.now();
+  const timers = {
+    off: "Off",
+    ...(active ? { keep: "Keep until " + stamp(d.attack_until * 1000) } : {}),
+    short: "15 minutes",
+    hour: "1 hour",
+    extended: "4 hours",
+  };
+  return `<section class="card settings rulePanel">
+ ${heading("Browser protection", "Start in Observe to see risk scores in Traffic explorer. Choose routes intended for browsers only.")}
+ <div class="ruleGrid">
+ <label>Risk scoring<select id="defenseMode">${options({ off: "Off", observe: "Observe", challenge: "Challenge" }, d.mode)}</select></label>
+ <label>Challenge threshold<input type="number" id="defenseThreshold" required min="1" max="100" value="${d.threshold}"></label>
+ <label>Under Attack<select id="attackDuration">${options(timers, active ? "keep" : "off")}</select></label>
+ </div>
+ <h3>Protected routes</h3>
+ <div class="defenseRoutes">${
+   site.routes
+     .filter((r) => !r.websocket)
+     .map(
+       (r) =>
+         `<label><input type="checkbox" name="defenseRoute" value="${h(r.id)}" ${d.routes.includes(r.id) ? "checked" : ""}>${h(r.path)} · ${h(r.id)}</label>`,
+     )
+     .join("") || "No eligible HTTP routes"
+ }</div>
+ <p>Challenge mode checks HTML GET requests at or above the threshold. Other requests at that score require an existing browser pass. Under Attack halves quotas and requires a pass on all selected routes until expiry, even when scoring is off.</p>
+ </section>`;
+}
+function riskEvidence({ risk }) {
+  if (!risk) return "";
+  const labels = {
+    no_agent: "Missing user agent",
+    bot: "Bot filter",
+    network: "Proxy, VPN or Tor",
+    malicious: "Malicious network",
+    high_usage: "At least 75% of quota used",
+    half_usage: "At least half of quota used",
+    recent_limit: "Recently rate limited",
+    recent_crs: "Recent CRS block",
+    under_attack: "Under Attack mode",
+  };
+  return `<section class="crsEvidence"><h3>Browser protection</h3>${pair("Risk score", risk.score + " / 100")}${pair("Threshold", risk.threshold)}${pair("Signals", risk.signals.map((k) => labels[k] || k).join(", ") || "None")}${pair("Browser pass", risk.cleared ? "Verified" : "No pass applied")}</section>`;
+}
+function policies(s) {
+  const p = s.policy;
+  return `<form id="policy" class="stack"><section class="bar card"><div><h2>${h(site.host)}</h2><small>Changes apply only to this site.</small></div><span id="revision">${revision(s)}</span></section>
+ <fieldset ${operator ? "" : "disabled"}><div class="pair">
+ <section class="card settings">${heading("Network filters", "Observe logs matches without blocking requests.")}
+ ${Object.entries(labels)
+   .map(
+     ([
+       id,
+       label,
+     ]) => `<div class="row"><div><h3>${label}</h3></div><select id="mode-${id}" aria-label="${label}">${options({ block: "Block", observe: "Observe", off: "Off" }, p.filters[id])}</select></div>
+ <details><summary>Custom ranges (${p.networks[id]?.length || 0})</summary><label>One IP address or CIDR per line<textarea id="nets-${id}" spellcheck="false" placeholder="192.0.2.0/24">${h(p.networks[id]?.join("\n"))}</textarea></label></details>`,
+   )
+   .join("")}</section>
+ <section class="card settings">${heading("Route limits", "Rolling quotas per IPv4 address or IPv6 /64 across all methods.")}
+ ${site.routes
+   .map(
+     (
+       r,
+     ) => `<div class="row"><div><h3 class="mono">${h(r.path)}</h3><small>${h(r.id)}</small></div>
+ <label>Requests<input id="n-${r.id}" type="number" min="1" max="10000" value="${p.quotas[r.id].requests}" required></label>
+ <label>Seconds<input id="s-${r.id}" type="number" min="1" max="3600" value="${p.quotas[r.id].seconds}" required></label></div>`,
+   )
+   .join("")}
+ </section></div>
+ ${defenseEditor(p.defense)}
+ <section class="card settings rulePanel">
+ <div class="bar"><div><h2>Firewall rules</h2><small id="ruleCount"></small></div>
+ ${operator ? '<button type="button" data-edit-rule="add" id="addRule">Add rule</button>' : ""}</div>
+ <p>All conditions in a rule must match. Blocks take priority. Otherwise, the first matching rule applies.</p>
+ <div id="ruleList">${(p.rules || []).map(ruleEditor).join("")}</div>
+ </section></fieldset>
+ ${operator ? '<section class="bar card"><small>Publish creates a new revision. Previous versions are available in history.</small><div class="cluster"><button type="button" data-page="policies">Discard</button><button class="primary">Review changes</button></div></section>' : ""}
+ </form>`;
+}
+function editedPolicy() {
+  const p = structuredClone(snapshot.policy);
+  p.rules = readRules();
+  const duration = $("attackDuration").value;
+  const seconds = { short: 900, hour: 3600, extended: 14400 }[duration];
+  const routes = Array.from(
+    document.querySelectorAll('[name="defenseRoute"]:checked'),
+    (el) => el.value,
+  );
+  const mode = $("defenseMode").value;
+  const attack_until =
+    duration === "keep"
+      ? p.defense.attack_until
+      : seconds
+        ? Math.floor(Date.now() / 1000) + seconds
+        : 0;
+  if ((mode !== "off" || attack_until) && !routes.length)
+    throw Error("Select at least one browser route.");
+  p.defense = {
+    mode,
+    threshold: $("defenseThreshold").valueAsNumber,
+    routes,
+    attack_until,
+  };
+  for (const group of Object.keys(labels)) {
+    p.filters[group] = $("mode-" + group).value;
+    const ranges = $("nets-" + group)
+      .value.split(/\s+/)
+      .filter(Boolean);
+    if (ranges.length) p.networks[group] = ranges;
+    else delete p.networks[group];
+  }
+  for (const { id } of site.routes)
+    p.quotas[id] = {
+      requests: $("n-" + id).valueAsNumber,
+      seconds: $("s-" + id).valueAsNumber,
+    };
+  return p;
+}
+function differences(old, p) {
+  const rows = [];
+  const a = old.defense ?? defenseDefaults,
+    b = p.defense ?? defenseDefaults;
+  const until = (t) => (t * 1000 > Date.now() ? stamp(t * 1000) : "Off");
+  for (const [label, from, to] of [
+    ["Risk scoring", a.mode, b.mode],
+    ["Challenge threshold", a.threshold, b.threshold],
+    [
+      "Protected routes",
+      a.routes.slice().sort().join(", ") || "None",
+      b.routes.slice().sort().join(", ") || "None",
+    ],
+    ["Under Attack until", until(a.attack_until), until(b.attack_until)],
+  ])
+    if (from !== to) rows.push(pair(label, from + " → " + to));
+  for (
+    let i = 0;
+    i < Math.max(old.rules?.length || 0, p.rules?.length || 0);
+    i++
+  ) {
+    const before = ruleSummary(old.rules?.[i]),
+      after = ruleSummary(p.rules?.[i]);
+    if (before !== after)
+      rows.push(pair("Rule " + (i + 1), before + " → " + after));
+  }
+  for (const [id, label] of Object.entries(labels)) {
+    if (old.filters[id] !== p.filters[id])
+      rows.push(pair(label, old.filters[id] + " → " + p.filters[id]));
+    const a = old.networks[id] || [],
+      b = p.networks[id] || [];
+    if (a.join() !== b.join())
+      rows.push(
+        pair(
+          label + " ranges",
+          (a.join(", ") || "None") + " → " + (b.join(", ") || "None"),
+        ),
+      );
+  }
+  const fmt = (v) => (v ? v.requests + " per " + v.seconds + "s" : "Unset");
+  for (const id of Object.keys(p.quotas)) {
+    if (fmt(old.quotas[id]) !== fmt(p.quotas[id]))
+      rows.push(
+        pair("Quota · " + id, fmt(old.quotas[id]) + " → " + fmt(p.quotas[id])),
+      );
+  }
+  return rows.join("");
+}
+let draft;
+function review(p, version) {
+  const changes = differences(snapshot.policy, p);
+  draft = { policy: p, expected_revision: snapshot.revision };
+  drawer(
+    version ? "Revision " + version : "Review changes",
+    `<form id="publish" class="stack">
+ <p>${h(site.host)} · Compared with revision ${snapshot.revision}</p>
+ <div>${changes || "No changes from the current policy."}</div>
+ ${version ? `<details><summary>View policy</summary><pre>${h(JSON.stringify(p, null, 2))}</pre></details>` : ""}
+ ${
+   operator && changes
+     ? `<label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
+ <button class="primary">${version ? "Restore as new revision" : "Publish changes"}</button>`
+     : ""
+ }</form>`,
+  );
+}
+async function versions() {
+  const rows = await api(path("/revisions"));
+  drawer(
+    "Revision history",
+    `<p>Compare with revision ${snapshot.revision}. Restoring a previous policy creates a new revision.</p>
+ ${rows.map((r) => `<div class="row"><div>Revision ${r.revision}<small>${stamp(r.created_at)}</small></div><button data-version="${r.revision}">Compare</button></div>`).join("")}`,
+  );
+}
+
+let streamController,
+  retryStream,
+  reportData,
+  reportWindow = "24h";
+const lastAlerts = new Map();
+function displaySample(s) {
+  const node = $("pulse");
+  if (!node) return;
+  if (!s.collecting) {
+    node.textContent = "Live traffic unavailable · Check collection status";
+    return;
+  }
+  const event = s.latest;
+  node.innerHTML = `<span class="cluster">${icon("traffic")} Last 10 seconds</span>
+ <span><b>${(s.requests / 10).toFixed(1)}</b> requests/s</span>
+ <span><b>${s.sent == null ? "—" : num((s.sent * 8) / 10000)}</b> kbit/s out</span>
+ <span><b>${num(s.denied)}</b> denied</span>
+ <span class="latest">${event ? badge(event.action, event.status) + " " + h(event.method) + " " + h(routeName(event.route)) : "No recent requests"}</span>`;
+  const previous = lastAlerts.get(site.id);
+  const current = s.alerts || {};
+  if (previous) {
+    const changed = Object.keys(current).filter(
+      (k) => previous[k] !== current[k],
+    );
+    if (changed.length)
+      toast(
+        site.host +
+          " · New incident for " +
+          changed
+            .map((k) => (k === "denied" ? "denials" : "server errors"))
+            .join(" and "),
+      );
+  }
+  lastAlerts.set(site.id, current);
+}
+function syncStream() {
+  clearTimeout(retryStream);
+  streamController?.abort();
+  if (!token || page !== "overview" || !live || document.hidden) {
+    if ($("pulse")) $("pulse").textContent = "Live traffic paused";
+    return;
+  }
+  streamController = new AbortController();
+  readStream(streamController.signal);
+}
+async function readStream(signal) {
+  const node = $("pulse");
+  if (!node) return;
+  node.textContent = "Connecting to live traffic…";
+  let watchdog;
+  try {
+    const arm = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        if (!signal.aborted) syncStream();
+      }, 12000);
+    };
+    arm();
+    const res = await fetch("/v1/" + path("/live"), {
+      headers: { Authorization: "Bearer " + token },
+      cache: "no-store",
+      signal,
+    });
+    if (res.status === 401 && token) location.reload();
+    if (
+      !res.ok ||
+      !res.headers.get("Content-Type")?.startsWith("text/event-stream")
+    )
+      throw Error();
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return;
+      if (done) break;
+      buffer += value;
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop();
+      for (const frame of frames)
+        if (frame.startsWith("data:")) {
+          displaySample(JSON.parse(frame.slice(5)));
+          arm();
+        }
+    }
+  } catch {
+    // The rest of the console can still refresh during a stream interruption.
+  } finally {
+    clearTimeout(watchdog);
+    if (!signal.aborted) {
+      node.textContent = "Live traffic disconnected · Retrying";
+      retryStream = setTimeout(syncStream, 5000);
+    }
+  }
+}
+document.addEventListener("visibilitychange", syncStream);
+
+let outlines;
+const regions = new Intl.DisplayNames(["en"], { type: "region" });
+const countryName = (code) =>
+  code === "unknown" ? "Unknown location" : regions.of(code) || code;
+async function geographyData() {
+  const rows = await api(path("/geography?window=" + range));
+  if (!outlines) {
+    const response = await fetch("/assets/world.json");
+    if (!response.ok) throw Error("Map outlines unavailable.");
+    outlines = await response.json();
+  }
+  return rows;
+}
+function geography(rows) {
+  const total = rows.reduce((n, r) => n + r.total, 0);
+  const byCode = Object.fromEntries(rows.map((r) => [r.code, r.total]));
+  const located = total - (byCode.unknown || 0);
+  const peak = Math.max(
+    1,
+    ...rows.filter((r) => r.code !== "unknown").map((r) => r.total),
+  );
+  const paths = Object.entries(outlines)
+    .map(([code, d]) => {
+      const n = byCode[code] || 0;
+      const intensity = n ? Math.ceil(Math.sqrt(n / peak) * 4) : 0;
+      return `<path class="level${intensity}" d="${h(d)}" ${n ? `data-country="${code}"` : ""}><title>${h(countryName(code))} · ${num(n)} denied</title></path>`;
+    })
+    .join("");
+  return `<section class="card mapPanel"><div class="bar"><h2>Denied requests by country</h2><small>${num(located)} of ${num(total)} located</small></div>
+ <p>${!site.geo?.country ? "Country data is off. Install country.mmdb to locate new denials." : !located ? "No country matches for this period." : "Select a highlighted country or table row to inspect requests."} IP location is approximate.</p>
+ <svg viewBox="0 0 1440 586" role="img" aria-label="Denied requests by country. Counts and filters are in the table below.">${paths}</svg>
+ <div class="bar"><small>Map data · Natural Earth</small>${located ? `<span class="mapScale">Fewer <i></i><i></i><i></i><i></i> More · peak ${num(peak)}</span>` : ""}</div></section>
+ <section class="card tableCard"><div class="bar"><h2>Denial breakdown</h2><small>Includes locations outside the map</small></div>
+ ${
+   rows.length
+     ? table(
+         [
+           "Location",
+           "Denied",
+           "Blocked",
+           "Rate limited",
+           "Confirmed CRS blocks",
+         ],
+         rows.map(
+           (r) =>
+             `<tr><td><button class="link" data-country="${h(r.code)}">${h(countryName(r.code))}</button></td><td>${num(r.total)}</td><td>${num(r.blocked)}</td><td>${num(r.total - r.blocked)}</td><td>${num(r.confirmed)}</td></tr>`,
+         ),
+       )
+     : empty("geography", "No denied requests in this period.")
+ }</section>
+ <small>Denials include quotas, policy blocks and browser challenges. A denial alone does not confirm an attack.</small>`;
+}
+
+let scheduleData;
+function waitingForReport(config) {
+  return (
+    config.schedule &&
+    (Date.parse(config.schedule.due) <= Date.now() + 1000 ||
+      config.archive?.[0]?.delivery === "pending")
+  );
+}
+function watchSchedule(id, remaining = 10) {
+  if (!remaining || !waitingForReport(scheduleData)) return;
+  setTimeout(async () => {
+    if (id !== serial || page !== "reports" || !token) return;
+    if (
+      !document.hidden &&
+      !busy &&
+      !$("drawer").open &&
+      document.activeElement !== $("archiveSelect")
+    ) {
+      try {
+        const config = await api(path("/schedule"));
+        if (id !== serial || page !== "reports") return;
+        if (JSON.stringify(config) !== JSON.stringify(scheduleData)) {
+          scheduleData = config;
+          document.querySelector(".schedulePanel").outerHTML =
+            schedulePanel(config);
+        }
+      } catch {
+        toast("Schedule check failed. Refresh to try again.");
+        return;
+      }
+    }
+    watchSchedule(id, remaining - 1);
+  }, 2500);
+}
+function schedulePanel({ schedule, archive }) {
+  const current = schedule
+    ? `${schedule.cadence === "daily" ? "Daily" : "Weekly"} · ${schedule.deliver ? "Webhook requested" : "Local only"} · Next run ${stamp(schedule.due)}`
+    : "Off";
+  return `<section class="card schedulePanel"><div class="bar"><div><h2>Scheduled reports</h2><small>${h(current)}</small></div>
+ ${operator ? '<button id="scheduleEdit">Edit schedule</button>' : ""}</div>
+ ${archive?.length ? `<label>Saved reports · 30-day retention<select id="archiveSelect">${options({ "": "Current rolling report", ...Object.fromEntries(archive.map((r) => ["r" + r.seq, stamp(r.created) + " · " + r.cadence + " · " + r.delivery])) }, filters.archive ? "r" + filters.archive : "")}</select></label>` : schedule ? "<small>No saved reports yet. The first snapshot usually takes a few seconds.</small>" : "<small>No saved reports yet.</small>"}</section>`;
+}
+function editSchedule() {
+  const { schedule, webhook } = scheduleData;
+  drawer(
+    "Report schedule",
+    `<form id="scheduleForm" class="stack">
+ <p>${h(site.host)} · The first report runs shortly after enabling or changing frequency. Daily reports cover the last 24 hours and weekly reports cover seven days.</p>
+ <label>Frequency<select name="cadence">${options({ off: "Off", daily: "Daily", weekly: "Weekly" }, schedule?.cadence || "off")}</select></label>
+ <label>Delivery<select name="delivery" ${webhook ? "" : "disabled"}>${options({ local: "Save locally", ...(webhook ? { send: "Save and send to the configured webhook" } : {}) }, schedule?.deliver && webhook ? "send" : "local")}</select></label>
+ <small>Snapshots are retained for 30 days. ${webhook ? "Webhook delivery sends the aggregate report outside MirsOx." : "External delivery requires WAF_REPORT_WEBHOOK."}</small>
+ <button class="primary">Save schedule</button></form>`,
+  );
+}
+async function reportRequest() {
+  const endpoint = filters.archive
+    ? "/archive/" + filters.archive
+    : "/report?window=" + reportWindow;
+  const [report, config] = await Promise.all([
+    api(path(endpoint)),
+    api(path("/schedule")),
+  ]);
+  return { report, config };
+}
+
+function reportRows(r) {
+  const rows = [
+    ["Summary", "Requests", r.total],
+    ["Summary", "Unique clients", r.clients],
+    ["Summary", "Automatic incidents", r.incidents],
+    ["Summary", "P95 latency (ms)", r.p95],
+    ["Summary", "Outbound bytes", r.sent],
+    ["Summary", "Metered requests", r.metered],
+  ];
+  for (const [section, data, labels] of [
+    ["Actions", r.actions, actionNames],
+    ["Denials", r.reasons, reasons],
+    ["CRS categories", r.categories, {}],
+  ]) {
+    for (const [k, n] of Object.entries(data || {}).sort((a, b) => b[1] - a[1]))
+      rows.push([section, labels[k] || k, n]);
+  }
+  for (const [code, n] of Object.entries(r.countries || {}))
+    rows.push(["Country", countryName(code), n]);
+  return rows;
+}
+function reportView(r) {
+  const rows = reportRows(r);
+  const panel = (section, title) =>
+    `<section class="card"><h2>${title}</h2>${
+      rows
+        .filter((row) => row[0] === section)
+        .map(([, key, value]) => pair(key, num(value)))
+        .join("") || "<p>No matching requests</p>"
+    }</section>`;
+  return `<article id="report" class="stack"><section class="card">
+ <h2>${h(site.host)} · ${filters.archive ? "Saved report #" + h(filters.archive) : times[reportWindow]}</h2>
+ <p>${h(new Date(r.start).toLocaleString())} – ${h(new Date(r.end).toLocaleString())} · ${h(Intl.DateTimeFormat().resolvedOptions().timeZone)} · Received traffic</p>
+ ${r.cutoff ? `<p>Storage limit reached. Records through ${stamp(r.cutoff)} were discarded.</p>` : ""}
+ ${r.metered < r.total ? "<p>Outbound volume covers only requests with byte counts.</p>" : ""}
+ </section><div class="pair">${panel("Summary", "Traffic summary")}${panel("Actions", "Request outcomes")}</div>
+ <div class="pair">${panel("Denials", "Reasons for denial")}${panel("CRS categories", "First matched CRS category per block")}</div>
+ ${panel("Country", "Denied requests by country")}
+ <section class="card tableCard"><div class="bar"><h2>Route activity</h2></div>
+ ${
+   r.routes
+     ? table(
+         ["Route", "Requests", "Denied", "Server errors"],
+         r.routes.map(
+           (row) =>
+             `<tr><td>${h(routeName(row.route))}</td><td>${num(row.requests)}</td><td>${num(row.denied)}</td><td>${num(row.errors)}</td></tr>`,
+         ),
+       )
+     : empty("events", "No requests in this period.")
+ }</section></article>`;
+}
+function downloadReport() {
+  const r = reportData;
+  if (!r) return;
+  const rows = reportRows(r);
+  if (site.geo?.dbip_country)
+    rows.push([
+      "Source",
+      "IP Geolocation by DB-IP",
+      "https://db-ip.com/ (CC BY 4.0)",
+    ]);
+  for (const route of r.routes || [])
+    for (const key of ["requests", "denied", "errors"])
+      rows.push(["Route " + key, routeName(route.route), route[key]]);
+  const csv = [
+    ["site", "start", "end", "discarded_through", "section", "metric", "value"],
+    ...rows.map((row) => [site.host, r.start, r.end, r.cutoff, ...row]),
+  ]
+    .map((row) =>
+      row
+        .map((v) => '"' + String(v ?? "").replaceAll('"', '""') + '"')
+        .join(","),
+    )
+    .join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob([csv], { type: "text/csv;charset=utf-8" }),
+  );
+  link.download =
+    site.id +
+    "-" +
+    (filters.archive ? "archive-" + filters.archive : reportWindow) +
+    "-report.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}
+
+function pageRequest() {
+  switch (page) {
+    case "bots":
+      return api(path("/bots?window=" + range));
+    case "reports":
+      return reportRequest();
+    case "geography":
+      return geographyData();
+    case "overview":
+      return api(path("/events?" + eventQuery(6)));
+    case "events":
+      return api(path("/events?" + eventQuery()));
+    case "incidents":
+      return api(path(`/incidents?resolved=${closed}&offset=${offset}`));
+    case "bans":
+      return api(path("/bans?offset=" + offset));
+    case "audit":
+      return api(
+        path("/audit" + (history.length ? "?before=" + history.at(-1) : "")),
+      );
+    case "health":
+      return Promise.all([
+        api("feeds"),
+        session.all_sites === false ? null : api("resources").catch(() => null),
+        session.all_sites === false ? null : api("databases").catch(() => null),
+      ]).then(([feeds, resources, databases]) => ({
+        feeds,
+        resources,
+        databases,
+      }));
+    case "policies":
+    case "feeds":
+      return api("feeds");
+    default:
+      return null;
+  }
+}
+function reviewing() {
+  return (
+    $("drawer").open ||
+    history.length ||
+    offset ||
+    $("view").querySelector(".bins:hover, button:focus-visible") ||
+    $("context").querySelector(":focus-visible")
+  );
+}
+async function refresh(background = false) {
+  if (
+    background &&
+    (page === "reports" ||
+      busy ||
+      loading ||
+      !live ||
+      document.hidden ||
+      reviewing())
+  )
+    return;
+  const id = ++serial;
+  loading = true;
+  try {
+    const allowPartial = (promise) =>
+      page === "health" ? promise.catch(() => null) : promise;
+    const [s, o, data] = await Promise.all([
+      allowPartial(api(path(""))),
+      allowPartial(
+        api(
+          path(
+            "/overview?window=" +
+              range +
+              (page === "overview" ? "" : "&compact=true"),
+          ),
+        ),
+      ),
+      pageRequest(),
+    ]);
+    if (id !== serial || (background && (!live || reviewing()))) return;
+    $("live").title = "Updated " + stamp(Date.now());
+    $("updated").textContent = new Date().toLocaleTimeString(undefined, {
+      hourCycle: "h23",
+    });
+    if (page === "health" && (!s || !o)) {
+      $("edgeStatus").innerHTML = badge("warning", "Check status");
+      $("openCount").hidden = true;
+      $("alerts").classList.remove("pending");
+      notice("Site status unavailable. Showing the latest system probes.");
+      $("view").innerHTML = resourcePanel(data.resources);
+      return;
+    }
+    $("openCount").hidden = !o.open;
+    $("openCount").textContent = num(o.open);
+    $("alerts").classList.toggle("pending", !!o.open);
+    const ready =
+      o.health?.ready && o.health?.probing && s.agent_revision === s.revision;
+    $("edgeStatus").innerHTML = badge(
+      ready ? "ok" : "warning",
+      ready ? "Protected" : "Check status",
+    );
+    const problems = [];
+    if (s.policy.defense?.attack_until * 1000 > Date.now())
+      problems.push(
+        "Under Attack mode active until " +
+          stamp(s.policy.defense.attack_until * 1000) +
+          " on " +
+          s.policy.defense.routes.join(", ") +
+          ".",
+      );
+    if (!ready)
+      problems.push(
+        "Gateway or policy readiness is unconfirmed. Review System health.",
+      );
+    if (o.cutoff && ["overview", "events", "bots", "geography"].includes(page))
+      problems.push(
+        "Storage limit reached. This view includes only events after " +
+          stamp(o.cutoff) +
+          ".",
+      );
+    if (!o.health?.collecting)
+      problems.push(
+        "Event collection is delayed. Traffic totals may be incomplete.",
+      );
+    if (page === "policies" && $("policy") && (background || dirty)) {
+      if (snapshot.revision !== s.revision)
+        problems.push(
+          "This policy has changed. Reload the current policy using Discard before editing.",
+        );
+      $("revision").innerHTML = revision(s);
+      notice(problems.join(" "));
+      return;
+    }
+    notice(problems.join(" "));
+    snapshot = s;
+    records = data?.events || data || [];
+    const view = $("view");
+    switch (page) {
+      case "geography":
+        view.innerHTML = geography(data);
+        break;
+      case "bots":
+        view.innerHTML = botAnalytics(data);
+        break;
+      case "reports":
+        reportData = data.report;
+        scheduleData = data.config;
+        watchSchedule(id);
+        view.innerHTML = schedulePanel(data.config) + reportView(data.report);
+        $("reportCsv").disabled = $("reportPrint").disabled = false;
+        break;
+      case "overview":
+        $("context").hidden = false;
+        $("context").innerHTML = `
+          <button data-page="incidents" class="${o.open ? "attention" : ""}">${icon("incidents")} ${num(o.open)} active ${o.open === 1 ? "incident" : "incidents"}</button>
+          ${operator ? `<button data-page="bans">${icon("bans")} ${s.active_bans == null ? "Bans unavailable" : num(s.active_bans) + (s.active_bans === 1 ? " active ban" : " active bans")}</button>` : ""}
+          <button data-page="policies">${icon("policies")} Policy v${s.revision}${s.agent_revision === s.revision ? "" : " · Unconfirmed"}</button>`;
+        view.innerHTML = summary(o, routeName) + eventTable(records, true);
+        connectChart();
+        break;
+      case "events":
+        if ($("results"))
+          $("results").innerHTML =
+            eventTable(records) + pagination(data.more, history.length);
+        else view.innerHTML = explorer(data);
+        break;
+      case "incidents":
+        view.innerHTML = incidents(records);
+        break;
+      case "policies":
+        crawlerOptions = Object.fromEntries(
+          Object.entries(data.sources)
+            .filter(([, source]) => source.group === "bots")
+            .map(([key, source]) => [
+              key,
+              source.label + (source.active ? "" : " · inactive"),
+            ]),
+        );
+        view.innerHTML = policies(s);
+        syncRuleButtons();
+        break;
+      case "bans":
+        view.innerHTML = bans(records);
+        break;
+      case "feeds":
+        view.innerHTML = feedList(data);
+        break;
+      case "health":
+        view.innerHTML = health(o, s, data);
+        break;
+      case "audit":
+        view.innerHTML = audit(records);
+        break;
+    }
+  } catch (err) {
+    if (id !== serial) return;
+    $("edgeStatus").innerHTML = badge("warning", "Unavailable");
+    if (!$("view").querySelector(".card"))
+      $("view").innerHTML = empty(
+        "health",
+        "No data available. Use Refresh to try again.",
+      );
+    notice(err.message + " Refresh to retry. Displayed data may be stale.");
+  } finally {
+    if (id === serial) loading = false;
+  }
+}
+async function exportEvents() {
+  const query = eventQuery(500);
+  query.delete("before");
+  const { events, more } = await api(path("/events?" + query));
+  if (!events.length) return toast("No matching events to export.");
+  const keys = [
+    "at",
+    "request_id",
+    "rule_id",
+    "bot_source",
+    "country",
+    "client",
+    "method",
+    "route",
+    "action",
+    "reason",
+    "status",
+    "ms",
+  ];
+  if (site.geo?.dbip_country) {
+    keys.push("country_source");
+    for (const e of events)
+      if (e.country) e.country_source = "DB-IP https://db-ip.com/ (CC BY 4.0)";
+  }
+  const csv = [
+    keys.join(","),
+    ...events.map((e) => keys.map((k) => e[k]).join(",")),
+  ].join("\r\n");
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.href = url;
+  a.download = site.id + "-" + range + "-events.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  toast(
+    more
+      ? "Exported the latest 500 matches."
+      : "Exported " + events.length + " events.",
+  );
+}
+async function task(fn) {
+  if (busy) return;
+  busy = true;
+  $("site").disabled = true;
+  $("dialogError").textContent = "";
+  try {
+    await fn();
+  } catch (err) {
+    if ($("drawer").open) $("dialogError").textContent = err.message;
+    else toast(err.message);
+  } finally {
+    busy = false;
+    $("site").disabled = false;
+  }
+}
+async function save(resource, method, data, message) {
+  await api(path(resource), method, data);
+  dirty = false;
+  $("drawer").close();
+  toast(message);
+  await refresh();
+}
+function applyRole() {
+  operator = (session.grants?.[site.id] ?? session.role) === "operator";
+  const role = operator ? "Operator" : "Viewer";
+  $("role").textContent = session.name ? session.name + " · " + role : role;
+  $("avatar").textContent = operator ? "OP" : "VI";
+}
+function loginMode() {
+  const named = $("loginMode").value === "account";
+  $("accountFields").hidden = !named;
+  $("tokenFields").hidden = $("token").disabled = named;
+  $("login").querySelector("details").hidden = named;
+  for (const id of ["username", "password", "code"]) $(id).disabled = !named;
+  $("loginError").textContent = $("password").value = $("code").value = $("token").value = "";
+}
+$("loginMode").addEventListener("change", loginMode);
+loginMode();
+api("login").then(({ shared }) => {
+  if (shared === false) {
+    $("loginMode").value = "account";
+    $("modeLabel").hidden = true;
+    loginMode();
+  }
+}).catch(() => {});
+$("login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("loginError").textContent = "";
+  event.submitter.disabled = true;
+  try {
+    if ($("loginMode").value === "account") {
+      const pending = api("login", "POST", {
+        name: $("username").value.trim(),
+        password: $("password").value,
+        code: $("code").value,
+      });
+      $("password").value = $("code").value = "";
+      token = (await pending).token;
+    } else {
+      token = $("token").value.trim();
+      $("token").value = "";
+    }
+    [session, sites] = await Promise.all([api("session"), api("sites")]);
+    if (!sites.length) throw Error("No sites assigned. Contact your administrator.");
+    site = sites[0];
+    applyRole();
+    $("site").innerHTML = options(
+      Object.fromEntries(sites.map((s) => [s.id, s.host])),
+      site.id,
+    );
+    $("gate").hidden = true;
+    $("app").hidden = false;
+    go("overview");
+    setInterval(() => refresh(true), 5000);
+  } catch (err) {
+    token = "";
+    $("loginError").textContent = err.message;
+  } finally {
+    event.submitter.disabled = false;
+  }
+});
+$("app").addEventListener("input", (e) => {
+  if (e.target.closest("#policy")) dirty = true;
+});
+$("app").addEventListener("change", (e) => {
+  if (e.target.id === "site") go(page, {}, true);
+  if (e.target.id === "archiveSelect")
+    return go(
+      "reports",
+      e.target.value ? { archive: e.target.value.slice(1) } : {},
+    );
+  if (e.target.id === "queue") {
+    closed = e.target.value === "closed";
+    offset = 0;
+    refresh();
+  }
+});
+document.addEventListener("submit", (event) => {
+  const f = event.target;
+  if (f.id === "login") return;
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(f));
+  if (f.id === "filters")
+    return go(
+      "events",
+      Object.fromEntries(Object.entries(data).filter(([, v]) => v)),
+    );
+  if (f.id === "policy") return task(() => review(editedPolicy()));
+  if (!operator) return;
+  task(async () => {
+    switch (f.id) {
+      case "siteForm":
+        await save("/profile", "PUT", {...data, revision: Number(data.revision)}, "Site profile saved.");
+        break;
+      case "scheduleForm":
+        await save(
+          "/schedule",
+          "PUT",
+          {
+            cadence: data.cadence,
+            deliver: data.cadence !== "off" && data.delivery === "send",
+          },
+          "Report schedule updated.",
+        );
+        break;
+      case "lookup": {
+        const info = await api(path("/lookup"), "POST", {
+          address: data.address.trim(),
+        });
+        drawer(
+          "IP lookup",
+          `<div class="stack"><h3>${h(site.host)}</h3>${ipEvidence(info)}${info.reference ? `<button data-investigate="${h(info.reference)}">Investigate client</button>` : "<p>No address record in the last hour.</p>"}<button id="lookupIP">Look up another address</button></div>`,
+        );
+        break;
+      }
+      case "thresholdForm":
+        await save(
+          "/thresholds",
+          "PUT",
+          { denied: Number(data.denied), errors: Number(data.errors) },
+          "Alert rules saved.",
+        );
+        break;
+      case "publish":
+        await save(
+          "",
+          "PUT",
+          { ...draft, note: data.note },
+          "Revision published. Check the agent status.",
+        );
+        break;
+      case "triage":
+        await save(
+          "/incidents/" + f.dataset.id,
+          "PUT",
+          data,
+          "Incident saved.",
+        );
+        break;
+      case "ban":
+        await save(
+          "/bans",
+          "POST",
+          { ...data, seconds: Number(data.seconds) },
+          "IP ban applied.",
+        );
+        break;
+      case "lift":
+        await save(
+          "/bans/" + encodeURIComponent(f.dataset.address),
+          "DELETE",
+          undefined,
+          "Manual ban removed.",
+        );
+        break;
+    }
+  });
+});
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest(
+    "#editSite, #scheduleEdit, [data-country], #clearCountry, #lookupIP, #clearCrawler, button[data-investigate], button[data-crawler], button[data-request], button[data-period], #reportCsv, #reportPrint, button[data-group], button[data-page], button[data-client], button[data-ban], button[data-lift], button[data-version], button[data-reason], button[data-action], button[data-range], button[data-latency], button[data-rank], button[data-end], tr[data-event], #clearInterval, #export, #thresholds, #versions, #next, #previous",
+  );
+  if (!btn || busy) return;
+  const d = btn.dataset;
+  if (btn.id === "scheduleEdit" && operator) return editSchedule();
+  if (d.country) return go("events", { country: d.country, action: "denied" });
+  if (btn.id === "clearCountry") {
+    const next = { ...filters };
+    delete next.country;
+    return go("events", next);
+  }
+  if (btn.id === "editSite" && operator)
+    return drawer("Edit site profile", `<form class="stack" id="siteForm">
+      <p>${h(site.host)} · Leave fields empty to clear them. Both fields are visible to viewers.</p>
+      <input type="hidden" name="revision" value="${btn.dataset.revision}">
+      <label>Display name<input maxlength="80" name="name" value="${h(btn.dataset.name)}"></label>
+      <label>Responsible team<input maxlength="80" name="team" value="${h(btn.dataset.team)}"></label>
+      <button class="primary">Save profile</button></form>`);
+  if (btn.id === "lookupIP" && operator) return lookupForm();
+  if (d.investigate) return task(() => investigate(d.investigate));
+  if (d.request) {
+    range = "7d";
+    return go("events", { q: d.request });
+  }
+  if (d.crawler)
+    return go(
+      "events",
+      d.crawler === "denied"
+        ? { crawler: "all", action: "denied" }
+        : { crawler: d.crawler },
+    );
+  if (btn.id === "clearCrawler") {
+    const next = { ...filters };
+    delete next.crawler;
+    return go("events", next);
+  }
+  if (d.period) {
+    reportWindow = d.period;
+    return go("reports");
+  }
+  if (btn.id === "reportCsv") return downloadReport();
+  if (btn.id === "reportPrint") return window.print();
+  if (d.range || btn.id === "clearInterval") {
+    const form = $("filters");
+    if (form && !form.reportValidity()) return;
+    range = d.range || range;
+    const next = form
+      ? Object.fromEntries([...new FormData(form)].filter(([, v]) => v))
+      : {};
+    delete next.bucket_end;
+    return go(page, next);
+  }
+  if (d.group != null) return go("feeds", { group: d.group });
+  if (d.end) return go("events", { bucket_end: d.end });
+  if (d.latency) return go("events", { min_ms: d.latency });
+  if (d.rank)
+    return go("events", {
+      action: "denied",
+      [d.rank === "route" ? "route" : "q"]: d.key,
+    });
+  if (d.page) return go(d.page);
+  if (d.action != null)
+    return go("events", d.action ? { action: d.action } : {});
+  if (d.reason) return go("events", { action: "denied", reason: d.reason });
+  if (d.event) return inspect(records[Number(d.event)]);
+  if (d.client) {
+    range = "7d";
+    return go("events", { q: d.client });
+  }
+  if (d.ban != null) return banForm(d.ban);
+  if (d.lift)
+    return drawer(
+      "Lift manual ban",
+      `<form id="lift" class="stack" data-address="${h(d.lift)}"><p>Remove the ban on <b>${h(d.lift)}</b> for ${h(site.host)}? Other network filters will still apply.</p><button class="primary">Lift ban</button></form>`,
+    );
+  if (btn.id === "next" || btn.id === "previous") {
+    if (loading) return;
+    const next = btn.id === "next";
+    if (page === "events" || page === "audit") {
+      if (next)
+        history.push(records[page === "audit" ? 49 : records.length - 1].seq);
+      else history.pop();
+    } else offset = Math.max(0, offset + (next ? 50 : -50));
+    return refresh();
+  }
+  if (btn.id === "thresholds")
+    return task(async () => {
+      const rule = await api(path("/thresholds"));
+      drawer(
+        "Alert rules",
+        `<form class="stack" id="thresholdForm">
+    <p>Open an incident for ${h(site.host)} when either count reaches its threshold in a rolling minute. Each rule has a 15-minute cooldown. Set a threshold to zero to disable it.</p>
+    <label>Blocked and rate-limited requests<input name="denied" type="number" required min="0" max="1000000" value="${rule.denied}" ${operator ? "" : "disabled"}></label>
+    <label>Server errors<input name="errors" type="number" required min="0" max="1000000" value="${rule.errors}" ${operator ? "" : "disabled"}></label>
+    ${operator ? '<button class="primary">Save rules</button>' : ""}</form>`,
+      );
+    });
+  if (btn.id === "export") return task(exportEvents);
+  if (btn.id === "versions" && $("policy")) return task(versions);
+  if (d.version)
+    return task(async () =>
+      review((await api(path("/revisions/" + d.version))).policy, d.version),
+    );
+});
+function connectChart() {
+  const bins = document.querySelector(".bins");
+  if (!bins) return;
+  const footer = document.querySelector(".chartFoot");
+  const output = footer.querySelector("output");
+  const reset = () => {
+    output.hidden = true;
+    footer.classList.remove("reading");
+  };
+  const read = ({ target }) => {
+    if (!target.dataset.end) return;
+    output.textContent = target.getAttribute("aria-label");
+    output.hidden = false;
+    footer.classList.add("reading");
+  };
+  bins.addEventListener("pointerover", read);
+  bins.addEventListener("pointerleave", reset);
+  bins.addEventListener("focusin", read);
+  bins.addEventListener("focusout", reset);
+  bins.addEventListener("keydown", (event) => {
+    const current = event.target;
+    const next = {
+      ArrowLeft: current.previousElementSibling,
+      ArrowRight: current.nextElementSibling,
+      Home: bins.firstElementChild,
+      End: bins.lastElementChild,
+    }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    current.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+}
+function syncLive() {
+  $("live").textContent = live ? "Live" : "Paused";
+  $("live").classList.toggle("on", live);
+  $("live").setAttribute(
+    "aria-label",
+    live ? "Pause automatic refresh" : "Resume automatic refresh",
+  );
+}
+for (const [id, key] of Object.entries({
+  menu: "menu",
+  logout: "logout",
+  refresh: "refresh",
+  close: "close",
+  alerts: "bell",
+  hostIcon: "feeds",
+}))
+  $(id).innerHTML = icon(key);
+on("logout", async () => {
+  if (session?.name) {
+    try {
+      await api("session", "DELETE");
+    } catch {
+      alert("Session revocation could not be confirmed. The session expires within one hour.");
+    }
+  }
+  token = "";
+  syncStream();
+  location.reload();
+});
+on("refresh", () => refresh());
+on("live", () => {
+  live = !live;
+  syncLive();
+  syncStream();
+  if (live) refresh(true);
+});
+on("menu", () => showMenu(true));
+on("scrim", () => showMenu(false));
+on("alerts", () => go("incidents"));
+on("close", () => {
+  if (!busy) $("drawer").close();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") showMenu(false);
+});
+syncLive();
