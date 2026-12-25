@@ -33,7 +33,7 @@ chrono = {version="0.4", default-features=false, features=["std"]}
 tempfile = "3"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 maxminddb = "0.26"
-argon2 = "0.5.3"
+argon2 = "0.6.0"
 totp-rs = "5"
 rpassword = "7"
 
