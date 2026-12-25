@@ -1,0 +1,483 @@
+mod challenge;
+#[cfg(test)]
+mod feed_benchmark;
+mod gate;
+mod policy;
+
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use policy::{Feeds, Match, Snapshot};
+use redis::{Script, aio::ConnectionManager};
+use std::{
+    fs, io,
+    net::IpAddr,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    net::UnixListener,
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+const POLICY: &str = "/state/policy.json";
+const FEEDS: &str = "/state/feeds.json";
+const SOCKET: &str = "/run/waf/agent.sock";
+static QUOTA: LazyLock<Script> = LazyLock::new(|| Script::new(include_str!("quota.lua")));
+
+#[derive(Clone)]
+struct App {
+    gate: Arc<gate::Gate>,
+    key: Arc<challenge::Key>,
+    geo: watch::Receiver<Arc<mirsox_agent::geo::Geo>>,
+    db: ConnectionManager,
+    limits: ConnectionManager,
+    policy: watch::Receiver<Arc<Snapshot>>,
+    feeds: watch::Receiver<Arc<Feeds>>,
+}
+
+type Stamp = (u64, i64, i64);
+
+fn stamp(metadata: fs::Metadata) -> Stamp {
+    (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+}
+
+fn read<T>(path: &str, decode: impl FnOnce(fs::File) -> io::Result<T>) -> io::Result<(Stamp, T)> {
+    let file = fs::File::open(path)?;
+    let id = stamp(file.metadata()?);
+    Ok((id, decode(file)?))
+}
+
+fn read_policy(file: fs::File) -> io::Result<Snapshot> {
+    mirsox_agent::signed_policy::read(file)
+}
+
+fn read_feeds(file: fs::File, current: &Feeds) -> io::Result<Feeds> {
+    Ok(current.refresh(&io::read_to_string(file)?)?)
+}
+
+// The only writer replaces the entire file by atomic rename. Keep the prior
+// verified schema in memory if a new file is malformed or missing.
+fn subscribe<T>(
+    path: &'static str,
+    initial: (Stamp, T),
+    decode: fn(fs::File, &T) -> io::Result<T>,
+) -> watch::Receiver<Arc<T>>
+where
+    T: Send + Sync + 'static,
+{
+    let (mut inode, value) = initial;
+    let (tx, rx) = watch::channel(Arc::new(value));
+    tokio::spawn(async move {
+        loop {
+            sleep(Duration::from_millis(500)).await;
+            if fs::metadata(path).is_ok_and(|m| stamp(m) != inode) {
+                let current = tx.borrow().clone();
+                match tokio::task::spawn_blocking(move || read(path, |file| decode(file, &current)))
+                    .await
+                {
+                    Ok(Ok((id, next))) => {
+                        tx.send_replace(Arc::new(next));
+                        inode = id;
+                    }
+                    _ => eprintln!("Rejected snapshot at {path}"),
+                }
+            }
+        }
+    });
+    rx
+}
+
+fn deny(reason: &'static str) -> Response {
+    (StatusCode::FORBIDDEN, [("x-decision", reason)]).into_response()
+}
+
+// Private subrequest metadata. The public gateway only returns the 503.
+fn unavailable(cause: &'static str) -> Response {
+    let mut response = deny("unavailable");
+    response
+        .headers_mut()
+        .insert("x-waf-failure", axum::http::HeaderValue::from_static(cause));
+    response
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn attributed(
+    mut response: Response,
+    rule: Option<&mirsox_agent::rules::Rule>,
+    crawler: Option<&str>,
+) -> Response {
+    if let Some(source) = crawler
+        && let Ok(value) = source.parse()
+    {
+        response.headers_mut().insert("x-crawler", value);
+    }
+    if let Some(rule) = rule
+        && let Ok(value) = rule.id.parse()
+    {
+        response.headers_mut().insert("x-rule", value);
+    }
+    response
+}
+
+async fn decide(
+    app: &App,
+    headers: HeaderMap,
+    redis_elapsed: &mut Option<Duration>,
+) -> Option<Response> {
+    let snapshot = app.policy.borrow().clone();
+    if header(&headers, "x-generation")? != snapshot.generation {
+        return None;
+    }
+    let site = header(&headers, "x-site")?;
+    let route = header(&headers, "x-route")?;
+    let request_id = header(&headers, "x-request-id")?;
+    if request_id.len() != 32 || !request_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let policy = snapshot.sites.get(site)?;
+    let budget = policy.quotas.get(route)?;
+    let ip = header(&headers, "x-client")?
+        .parse::<IpAddr>()
+        .ok()?
+        .to_canonical();
+    let ua = headers.get("user-agent").map_or(&[][..], |v| v.as_bytes());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    use mirsox_agent::rules::Action;
+    let agent = String::from_utf8_lossy(ua);
+    let feeds = app.feeds.borrow().clone();
+    let rule = if policy.rules.is_empty() {
+        None
+    } else {
+        let method = header(&headers, "x-waf-method")?;
+        let raw = headers.get("x-waf-path")?.as_bytes();
+        if !raw.starts_with(b"/") || method.is_empty() {
+            return None;
+        }
+        let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
+        // A stray byte must not hide a header from a block rule.
+        let text = |name: &str| {
+            headers
+                .get(name)
+                .map_or("".into(), |v| String::from_utf8_lossy(v.as_bytes()))
+        };
+        policy.matching_rule(
+            &policy::Request {
+                geo: &app.geo.borrow(),
+                route,
+                method,
+                path: &path,
+                content_type: &text("x-waf-content-type"),
+                accept: &text("x-waf-accept"),
+                agent: &agent,
+                ip,
+                now,
+            },
+            &feeds,
+        )
+    };
+    let source = rule.and_then(|r| r.bot_source.as_deref());
+    if rule.is_some_and(|r| r.action == Action::Block) {
+        return Some(attributed(deny("custom"), rule, source));
+    }
+    let skip = rule
+        .filter(|r| r.action == Action::Except)
+        .and_then(|r| r.except);
+    let (verdict, crawler) = policy.classify(ip, &agent, &feeds, now, skip);
+    let source = source.or(crawler);
+    let reason = match verdict {
+        Match::Deny(group) => return Some(attributed(deny(group.name()), rule, source)),
+        Match::Allow(_) if skip.is_some() => "observe-exception",
+        Match::Allow(_) if rule.is_some_and(|r| r.action == Action::Monitor) => "observe-monitor",
+        Match::Allow(_) if rule.is_some() => "observe-custom",
+        Match::Allow(reason) => reason,
+    };
+    let subject = mirsox_agent::client_subject(ip);
+    use mirsox_agent::DefenseMode;
+    let d = &policy.defense;
+    let under_attack = now < d.attack_until;
+    let active =
+        (under_attack || d.mode != DefenseMode::Off) && d.routes.iter().any(|r| r == route);
+    let attack = active && under_attack;
+    let enforce = active && (attack || d.mode == DefenseMode::Challenge);
+    let limit = if attack {
+        budget.requests.div_ceil(2)
+    } else {
+        budget.requests
+    };
+    let binding = enforce.then(|| app.key.bind(site, policy.revision, ip, ua));
+    let cleared = binding.as_ref().is_some_and(|b| {
+        header(&headers, "x-waf-pass").is_some_and(|v| b.valid("clearance", v, now))
+    });
+    let mut guard = redis::cmd("MGET");
+    guard
+        .arg(format!("waf:v1:{site}:ban:{subject}"))
+        .arg(format!("waf:v1:{site}:recent-crs:{subject}"));
+    let mut quota = QUOTA.key(format!("waf:v1:{site}:quota:{route}:{subject}"));
+    quota.arg(budget.seconds).arg(limit).arg(request_id);
+    // Redis serializes KEYS before ARGV. Only scored routes use the risk inputs.
+    let points = if active {
+        let points = match verdict {
+            Match::Allow("observe-malicious") => 60,
+            Match::Allow("observe-vpn" | "observe-proxy" | "observe-tor") => 35,
+            Match::Allow("observe-bots") => 25,
+            _ if ua.is_empty() => 15,
+            _ => 0,
+        };
+        let threshold = if enforce && !cleared {
+            d.threshold
+        } else {
+            101
+        };
+        quota
+            .key(format!("waf:v1:{site}:limited:{route}:{subject}"))
+            .arg(points)
+            .arg(threshold)
+            .arg(u8::from(attack));
+        points
+    } else {
+        -1
+    };
+    type Guard = (Option<redis::Value>, Option<redis::Value>);
+    const BANNED: (i64, i32, i32) = (-1, -1, 0);
+    let (mut db, mut limits) = (app.db.clone(), app.limits.clone());
+    let start = Instant::now();
+    let outcome: redis::RedisResult<(i64, i32, i32)> = async {
+        if active {
+            // The score needs the recent CRS signal before the quota script can run.
+            let (ban, recent): Guard = guard.query_async(&mut db).await?;
+            if ban.is_some() {
+                return Ok(BANNED);
+            }
+            quota.arg(u8::from(recent.is_some()));
+            return quota.invoke_async(&mut limits).await;
+        }
+        // Ask both stores at once, so the ban check adds no waiting time.
+        let ((ban, _), usage): (Guard, _) =
+            tokio::try_join!(guard.query_async(&mut db), quota.invoke_async(&mut limits))?;
+        Ok(if ban.is_some() { BANNED } else { usage })
+    }
+    .await;
+    *redis_elapsed = Some(start.elapsed());
+    let (result, score, flags): (i64, i32, i32) = match outcome {
+        Ok(outcome) => outcome,
+        Err(_) => return Some(unavailable("redis-error")),
+    };
+    let mut response = attributed(
+        match result {
+            -2 if header(&headers, "x-waf-method") == Some("GET")
+                && header(&headers, "x-waf-html") == Some("1") =>
+            {
+                let ticket = binding?.issue("ticket", now + 60)?;
+                let mut response = deny("challenge");
+                response
+                    .headers_mut()
+                    .insert("x-waf-ticket", ticket.parse().ok()?);
+                response
+            }
+            -2 => deny("verification"),
+            -1 => deny("ban"),
+            0 => (StatusCode::NO_CONTENT, [("x-decision", reason)]).into_response(),
+            1..=3600 => (
+                StatusCode::FORBIDDEN,
+                [
+                    ("x-decision", "quota"),
+                    ("retry-after", &result.to_string()),
+                ],
+            )
+                .into_response(),
+            _ => return None,
+        },
+        rule,
+        source,
+    );
+    if score >= 0 {
+        let evidence = format!(
+            "{score}.{flags}.{}.{points}.{}",
+            u8::from(cleared),
+            d.threshold
+        );
+        response
+            .headers_mut()
+            .insert("x-risk", evidence.parse().ok()?);
+    }
+    Some(response)
+}
+
+async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
+    let start = Instant::now();
+    let _slot = match app.gate.enter().await {
+        Ok(slot) => slot,
+        Err(cause) => {
+            app.gate.record(start, None, None, Some(cause));
+            return unavailable(cause);
+        }
+    };
+    let entered = Instant::now();
+    let mut redis = None;
+    let budget = Duration::from_millis(300).saturating_sub(start.elapsed());
+    let mut response = match timeout(budget, decide(&app, headers, &mut redis)).await {
+        Ok(Some(response)) => response,
+        Ok(None) => unavailable("invalid-check"),
+        Err(_) => unavailable("agent-timeout"),
+    };
+    app.gate.record(
+        start,
+        Some(entered),
+        redis,
+        header(response.headers(), "x-waf-failure"),
+    );
+    response.headers_mut().insert(
+        "x-waf-check-us",
+        (start.elapsed().as_micros() as u64).into(),
+    );
+    response
+}
+
+async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
+    if header(&headers, "x-generation") != Some(app.policy.borrow().generation.as_str()) {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    let ping = redis::cmd("PING");
+    match timeout(Duration::from_millis(300), async {
+        tokio::try_join!(
+            ping.query_async::<String>(&mut app.db),
+            ping.query_async::<String>(&mut app.limits)
+        )
+    })
+    .await
+    {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+async fn heartbeat(mut app: App) {
+    let mut meter = mirsox_agent::resources::Meter::default();
+    loop {
+        let mut pipeline = redis::pipe();
+        for (site, policy) in &app.policy.borrow().sites {
+            pipeline
+                .cmd("SET")
+                .arg(format!("waf:v1:{site}:applied"))
+                .arg(policy.revision)
+                .arg("EX")
+                .arg(10)
+                .ignore();
+        }
+        let feeds = app.feeds.borrow().clone();
+        pipeline
+            .cmd("SET")
+            .arg("waf:v1:system:feed-versions")
+            .arg(&feeds.versions)
+            .arg("EX")
+            .arg(10)
+            .ignore();
+        let mut sample = meter.sample();
+        sample.enforcement = Some(app.gate.snapshot());
+        pipeline
+            .cmd("SET")
+            .arg("waf:v1:system:resources")
+            .arg(serde_json::json!(sample).to_string())
+            .arg("EX")
+            .arg(10)
+            .ignore();
+        if pipeline.query_async::<()>(&mut app.db).await.is_err() {
+            eprintln!("Redis heartbeat failed");
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+}
+
+// An isolated socket lets the console query the loaded indexes without
+// granting access to request authorization or loading duplicate MMDB files.
+async fn lookup(
+    State(app): State<App>,
+    axum::Json(ip): axum::Json<IpAddr>,
+) -> axum::Json<serde_json::Value> {
+    let ip = ip.to_canonical();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let feeds = app.feeds.borrow();
+    let geo = app.geo.borrow();
+    let network = geo.network(ip);
+    axum::Json(serde_json::json!({
+        "active":feeds.active_count(now),"sources":feeds.lookup(ip,now),"country":geo.country(ip),"asn":network.as_ref().and_then(|r|r.autonomous_system_number),"organization":network.and_then(|r|r.autonomous_system_organization),
+        "databases":geo.availability(),"checked":now
+    }))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), mirsox_agent::ServiceError> {
+    let app = App {
+        gate: Arc::new(gate::Gate::configured()?),
+        key: Arc::new(challenge::Key::new()?),
+        geo: mirsox_agent::geo::Geo::watch(false)?,
+        db: mirsox_agent::cache("agent")?
+            .get_connection_manager()
+            .await?,
+        limits: mirsox_agent::limits()?.get_connection_manager().await?,
+        policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
+            let next = read_policy(file)?;
+            if next.generation == current.generation
+                && current.sites.iter().any(|(id, old)| {
+                    next.sites
+                        .get(id)
+                        .is_none_or(|new| new.revision < old.revision)
+                })
+            {
+                return Err(io::Error::other("Policy revision regression"));
+            }
+            Ok(next)
+        }),
+        feeds: subscribe(
+            FEEDS,
+            match read(FEEDS, |file| read_feeds(file, &Feeds::empty())) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => ((0, 0, 0), Feeds::empty()),
+                other => other?,
+            },
+            read_feeds,
+        ),
+    };
+    tokio::spawn(heartbeat(app.clone()));
+    if fs::exists(SOCKET)? {
+        fs::remove_file(SOCKET)?;
+    }
+    let listener = UnixListener::bind(SOCKET)?;
+    fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o600))?;
+    let path = "/run/intel/lookup.sock";
+    if fs::exists(path)? {
+        fs::remove_file(path)?;
+    }
+    let intel = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o622))?;
+    let queries = Router::new()
+        .route(
+            "/databases",
+            get(
+                |State(app): State<App>| async move { axum::Json(app.geo.borrow().availability()) },
+            ),
+        )
+        .route("/lookup", post(lookup))
+        .with_state(app.clone());
+    let router = Router::new()
+        .route("/ready", get(ready))
+        .route("/internal/v1/verify", post(challenge::verify))
+        .route("/internal/v1/check", post(check))
+        .with_state(app);
+    tokio::try_join!(async { axum::serve(listener, router).await }, async {
+        axum::serve(intel, queries).await
+    })?;
+    Ok(())
+}

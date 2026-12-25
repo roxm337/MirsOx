@@ -1,0 +1,477 @@
+use ipnet::IpNet;
+use regex::Regex;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, LazyLock},
+};
+
+use mirsox_agent::{
+    Budget, Group, Mode,
+    rules::{Action, Rule},
+};
+
+// Decode straight into numeric intervals. IPv4 entries use eight bytes each.
+// Merge overlaps in place, leaving one binary search per relevant list.
+#[derive(Default)]
+struct Ranges {
+    v4: Vec<(u32, u32)>,
+    v6: Vec<(u128, u128)>,
+}
+
+fn merge<T: Ord + Copy>(ranges: &mut Vec<(T, T)>) {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, prev| {
+        if prev.1 < next.0 {
+            return false;
+        }
+        prev.1 = prev.1.max(next.1);
+        true
+    });
+}
+
+impl<'de> Deserialize<'de> for Ranges {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Intervals;
+        impl<'de> serde::de::Visitor<'de> for Intervals {
+            type Value = Ranges;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of IP networks")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Ranges, A::Error> {
+                let mut ranges = Ranges::default();
+                while let Some(net) = seq.next_element::<IpNet>()? {
+                    match net {
+                        IpNet::V4(n) => ranges.v4.push((n.network().into(), n.broadcast().into())),
+                        IpNet::V6(n) => ranges.v6.push((n.network().into(), n.broadcast().into())),
+                    }
+                }
+                merge(&mut ranges.v4);
+                merge(&mut ranges.v6);
+                Ok(ranges)
+            }
+        }
+        deserializer.deserialize_seq(Intervals)
+    }
+}
+
+impl Ranges {
+    fn contains(&self, ip: IpAddr) -> bool {
+        fn matches<T: Ord>(ranges: &[(T, T)], ip: T) -> bool {
+            let after = ranges.partition_point(|r| r.0 <= ip);
+            after > 0 && ranges[after - 1].1 >= ip
+        }
+        match ip {
+            IpAddr::V4(v) => matches(&self.v4, v.into()),
+            IpAddr::V6(v) => matches(&self.v6, v.into()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct FeedInput<'a> {
+    group: Group,
+    #[serde(borrow)]
+    ranges: &'a serde_json::value::RawValue,
+    updated: u64,
+    expires: Option<u64>,
+}
+
+struct Feed {
+    name: String,
+    digest: [u8; 32],
+    ranges: Arc<Ranges>,
+    updated: u64,
+    expires: Option<u64>,
+}
+
+pub struct Feeds {
+    by_group: HashMap<Group, Vec<Feed>>,
+    pub versions: String,
+}
+
+impl Feeds {
+    pub fn empty() -> Self {
+        Self {
+            by_group: HashMap::new(),
+            versions: "{}".into(),
+        }
+    }
+
+    pub fn refresh(&self, json: &str) -> serde_json::Result<Self> {
+        let feeds: HashMap<String, FeedInput<'_>> = serde_json::from_str(json)?;
+        let previous: HashMap<_, _> = self
+            .by_group
+            .values()
+            .flatten()
+            .map(|feed| (feed.name.as_str(), feed))
+            .collect();
+        let mut by_group = HashMap::<_, Vec<_>>::new();
+        let mut versions = HashMap::new();
+        for (name, input) in feeds {
+            // A publisher can change ranges without changing its timestamp.
+            // Only reuse the parsed intervals, never freshness or group metadata.
+            let raw = input.ranges.get();
+            let digest: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
+            let ranges = match previous.get(name.as_str()) {
+                Some(old) if old.digest == digest => Arc::clone(&old.ranges),
+                _ => Arc::new(serde_json::from_str(raw)?),
+            };
+            versions.insert(name.clone(), input.updated);
+            by_group.entry(input.group).or_default().push(Feed {
+                name,
+                digest,
+                ranges,
+                updated: input.updated,
+                expires: input.expires,
+            });
+        }
+        if let Some(bots) = by_group.get_mut(&Group::Bots) {
+            bots.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        }
+        Ok(Self {
+            by_group,
+            versions: serde_json::to_string(&versions)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Policy {
+    #[serde(default)]
+    pub defense: mirsox_agent::Defense,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    pub revision: u64,
+    pub quotas: HashMap<String, Budget>,
+    filters: HashMap<Group, Mode>,
+    networks: HashMap<Group, Ranges>,
+}
+
+#[derive(Deserialize)]
+pub struct Snapshot {
+    pub generation: String,
+    pub sites: HashMap<String, Policy>,
+}
+
+static BOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+    r"(?i-u)\b(?:[a-z0-9_]*(?:bot|crawler|spider|scraper)|googleother|facebookexternalhit|",
+    r"chatgpt-user|censysinspect|headlesschrome|phantomjs|scrapy|selenium|playwright|puppeteer)\b|",
+    r"^\s*(?:curl|wget|python-requests|python-urllib|python-httpx|aiohttp|go-http-client|",
+    r"libwww-perl|httpclient|node-fetch|axios|undici|postmanruntime)(?:[/\s]|$)"
+)).unwrap()
+});
+
+pub enum Match {
+    Deny(Group),
+    Allow(&'static str),
+}
+
+impl Feed {
+    fn fresh(&self, now: u64) -> bool {
+        now.checked_sub(self.updated)
+            .is_some_and(|age| age < 48 * 3600)
+            && self.expires.is_none_or(|until| now < until)
+    }
+    fn matches(&self, ip: IpAddr, now: u64) -> bool {
+        self.fresh(now) && self.ranges.contains(ip)
+    }
+}
+
+impl Feeds {
+    pub fn active_count(&self, now: u64) -> usize {
+        self.by_group
+            .values()
+            .flatten()
+            .filter(|f| f.fresh(now))
+            .count()
+    }
+    pub fn lookup(&self, ip: IpAddr, now: u64) -> Vec<&str> {
+        let mut names: Vec<_> = self
+            .by_group
+            .values()
+            .flatten()
+            .filter(|feed| feed.matches(ip, now))
+            .map(|feed| feed.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    pub fn crawler(&self, ip: IpAddr, now: u64) -> Option<&str> {
+        self.by_group
+            .get(&Group::Bots)?
+            .iter()
+            .find(|f| f.matches(ip, now))
+            .map(|f| f.name.as_str())
+    }
+}
+
+pub struct Request<'a> {
+    pub geo: &'a mirsox_agent::geo::Geo,
+    pub route: &'a str,
+    pub method: &'a str,
+    pub path: &'a [u8],
+    pub content_type: &'a str,
+    pub accept: &'a str,
+    pub agent: &'a str,
+    pub ip: IpAddr,
+    pub now: u64,
+}
+
+impl Policy {
+    pub fn matching_rule(&self, req: &Request, feeds: &Feeds) -> Option<&Rule> {
+        let media = |value: &str, target: &str| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case(target)
+        };
+        let country = std::cell::OnceCell::new();
+        let asn = std::cell::OnceCell::new();
+        let mut first = None;
+        for r in &self.rules {
+            if r.expires.is_some_and(|t| req.now >= t)
+                || r.route.as_ref().is_some_and(|v| v != req.route)
+                || r.method.as_ref().is_some_and(|v| v != req.method)
+                || r.network.is_some_and(|net| !net.contains(&req.ip))
+                || r.path.as_ref().is_some_and(|p| {
+                    !req.path
+                        .strip_prefix(p.as_bytes())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+                })
+                || r.content_type
+                    .as_ref()
+                    .is_some_and(|v| !media(req.content_type, v))
+                || r.accept
+                    .as_ref()
+                    .is_some_and(|v| !req.accept.split(',').any(|item| media(item, v)))
+                || r.user_agent
+                    .as_ref()
+                    .is_some_and(|v| !req.agent.contains(v))
+                || r.country.as_deref().is_some_and(|code| {
+                    *country.get_or_init(|| req.geo.country(req.ip)) != Some(code)
+                })
+                || r.asn
+                    .is_some_and(|n| *asn.get_or_init(|| req.geo.asn(req.ip)) != Some(n))
+                || r.bot_source.as_ref().is_some_and(|name| {
+                    !feeds
+                        .by_group
+                        .get(&Group::Bots)
+                        .into_iter()
+                        .flatten()
+                        .any(|f| &f.name == name && f.matches(req.ip, req.now))
+                })
+            {
+                continue;
+            }
+            if r.action == Action::Block {
+                return Some(r);
+            }
+            first.get_or_insert(r);
+        }
+        first
+    }
+
+    pub fn classify<'a>(
+        &self,
+        ip: IpAddr,
+        agent: &str,
+        feeds: &'a Feeds,
+        now: u64,
+        skip: Option<Group>,
+    ) -> (Match, Option<&'a str>) {
+        let mut source = None;
+        let mut reason = "allow";
+        for group in [
+            Group::Bots,
+            Group::Vpn,
+            Group::Proxy,
+            Group::Tor,
+            Group::Malicious,
+        ] {
+            let Some(mode) = self.filters.get(&group) else {
+                continue;
+            };
+            if Some(group) == skip || matches!(mode, Mode::Off) {
+                continue;
+            }
+            // Preserve the crawler attribution if another filter wins the decision.
+            let local = self
+                .networks
+                .get(&group)
+                .is_some_and(|net| net.contains(ip));
+            let matches = if group == Group::Bots {
+                source = feeds.crawler(ip, now);
+                local || source.is_some() || BOT.is_match(agent)
+            } else {
+                local
+                    || feeds
+                        .by_group
+                        .get(&group)
+                        .into_iter()
+                        .flatten()
+                        .any(|f| f.matches(ip, now))
+            };
+            if matches {
+                if matches!(mode, Mode::Block) {
+                    return (Match::Deny(group), source);
+                }
+                reason = match group {
+                    Group::Bots => "observe-bots",
+                    Group::Vpn => "observe-vpn",
+                    Group::Proxy => "observe-proxy",
+                    Group::Tor => "observe-tor",
+                    Group::Malicious => "observe-malicious",
+                };
+            }
+        }
+        (Match::Allow(reason), source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_boundaries_and_nested_prefixes() {
+        let ranges: Ranges =
+            serde_json::from_str(r#"["192.0.2.0/24","192.0.2.64/28","2001:db8::/64","::1/128"]"#)
+                .unwrap();
+        for address in ["192.0.2.0", "192.0.2.255", "2001:db8::1", "::1"] {
+            assert!(ranges.contains(address.parse().unwrap()));
+        }
+        for address in ["192.0.1.255", "192.0.3.0", "2001:db8:0:1::", "::2"] {
+            assert!(!ranges.contains(address.parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn refresh_reuses_only_unchanged_intervals() {
+        let old = Feeds::empty()
+            .refresh(
+                r#"{
+            "a":{"group":"bots","updated":100,"ranges":["192.0.2.0/24"]},
+            "b":{"group":"vpn","updated":100,"ranges":["2001:db8::1/128"]},
+            "removed":{"group":"proxy","updated":100,"ranges":["192.0.2.0/24"]}
+        }"#,
+            )
+            .unwrap();
+        let next = old
+            .refresh(
+                r#"{
+            "a":{"group":"proxy","updated":110,"expires":120,"ranges":["192.0.2.0/24"]},
+            "b":{"group":"vpn","updated":100,"ranges":["2001:db8::2/128"]}
+        }"#,
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &old.by_group[&Group::Bots][0].ranges,
+            &next.by_group[&Group::Proxy][0].ranges
+        ));
+        assert!(!Arc::ptr_eq(
+            &old.by_group[&Group::Vpn][0].ranges,
+            &next.by_group[&Group::Vpn][0].ranges
+        ));
+        let ip = "192.0.2.1".parse().unwrap();
+        assert_eq!(old.crawler(ip, 115), Some("a"));
+        assert_eq!(next.crawler(ip, 115), None);
+        assert_eq!(next.lookup(ip, 119), ["a"]);
+        assert!(next.lookup(ip, 120).is_empty());
+        assert!(next.lookup("2001:db8::1".parse().unwrap(), 115).is_empty());
+        assert_eq!(next.lookup("2001:db8::2".parse().unwrap(), 115), ["b"]);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&next.versions).unwrap(),
+            serde_json::json!({"a":110,"b":100})
+        );
+    }
+
+    #[test]
+    fn invalid_replacement_keeps_prior_index_usable() {
+        let old = Feeds::empty()
+            .refresh(r#"{"a":{"group":"bots","updated":100,"ranges":["192.0.2.0/24"]}}"#)
+            .unwrap();
+        assert!(
+            old.refresh(r#"{"a":{"group":"bots","updated":101,"ranges":["invalid"]}}"#)
+                .is_err()
+        );
+        assert_eq!(old.lookup("192.0.2.1".parse().unwrap(), 101), ["a"]);
+        assert_eq!(old.refresh("{}").unwrap().active_count(101), 0);
+    }
+
+    #[test]
+    fn malicious_ranges_expire_even_if_the_file_is_not_replaced() {
+        let mut policy: Policy = serde_json::from_str(
+            r#"{
+          "revision":2,"quotas":{},"networks":{},"filters":{"malicious":"block"}
+        }"#,
+        )
+        .unwrap();
+        let feeds = Feeds::empty()
+            .refresh(
+                r#"{
+          "sample":{"group":"malicious","updated":100,"expires":120,"ranges":["2001:db8::1/128"]}
+        }"#,
+            )
+            .unwrap();
+        let ip = "2001:db8::1".parse().unwrap();
+        assert!(matches!(
+            policy.classify(ip, "", &feeds, 119, None).0,
+            Match::Deny(Group::Malicious)
+        ));
+        for t in [99, 120] {
+            assert!(matches!(
+                policy.classify(ip, "", &feeds, t, None).0,
+                Match::Allow("allow")
+            ));
+        }
+        policy.filters.insert(Group::Malicious, Mode::Off);
+        assert!(matches!(
+            policy.classify(ip, "", &feeds, 110, None).0,
+            Match::Allow("allow")
+        ));
+    }
+
+    #[test]
+    fn overlapping_signals_and_feed_expiry() {
+        let policy: Policy = serde_json::from_str(
+            r#"{
+            "revision":1,"quotas":{},"networks":{"proxy":["192.0.2.0/24"]},
+            "filters":{"bots":"observe","vpn":"block","proxy":"off","tor":"off"}
+        }"#,
+        )
+        .unwrap();
+        let feeds = Feeds::empty()
+            .refresh(
+                r#"{
+            "google":{"group":"bots","updated":100,"ranges":["192.0.2.5/32"]},
+            "vpn4":{"group":"vpn","updated":100,"ranges":["192.0.2.5/32"]}
+        }"#,
+            )
+            .unwrap();
+        let ip = "192.0.2.5".parse().unwrap();
+        assert!(matches!(
+            policy.classify(ip, "ExampleBot", &feeds, 101, None),
+            (Match::Deny(Group::Vpn), Some("google"))
+        ));
+        assert!(matches!(
+            policy
+                .classify(ip, "ExampleBot", &feeds, 100 + 48 * 3600, None)
+                .0,
+            Match::Allow("observe-bots")
+        ));
+        assert!(matches!(
+            policy.classify(ip, "Mozilla/5.0", &feeds, 90, None).0,
+            Match::Allow("allow")
+        ));
+    }
+}

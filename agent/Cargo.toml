@@ -1,0 +1,38 @@
+[package]
+name = "mirsox-agent"
+description = "Rust services for the MirsOx web application firewall"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+
+[dependencies]
+futures-util = {version="0.3",default-features=false,features=["std"]}
+axum = { version = "0.8.6", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "original-uri"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","sync","fs"] }
+regex = "1"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
+ipnet = { version = "2", features = ["serde"] }
+redis = { version = "0.32", default-features = false, features = ["tokio-comp","connection-manager","script"] }
+tokio-postgres = {version="0.7",features=["with-serde_json-1"]}
+deadpool-postgres = "0.14"
+ring = "0.17"
+hmac = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+flate2 = "1"
+getrandom = "0.3"
+subtle = "2"
+reqwest = {version="0.12", default-features=false, features=["rustls-tls"]}
+httpdate = "1"
+chrono = {version="0.4", default-features=false, features=["std"]}
+tempfile = "3"
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+maxminddb = "0.26"
+argon2 = "0.5.3"
+totp-rs = "5"
+rpassword = "7"
+
+[profile.release]
+strip = true

@@ -1,0 +1,263 @@
+{
+  "greensnow": {
+    "label": "GreenSnow",
+    "group": "malicious",
+    "url": "https://blocklist.greensnow.co/greensnow.txt",
+    "interval": 60,
+    "minimum": 100,
+    "family": null,
+    "format": "lines"
+  },
+  "abusers": {
+    "label": "FireHOL · 24h abuse reports",
+    "group": "malicious",
+    "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_abusers_1d.netset",
+    "interval": 300,
+    "minimum": 100,
+    "family": 4,
+    "format": "firehol"
+  },
+  "blocklist": {
+    "label": "Blocklist.de · 48h attacks",
+    "group": "malicious",
+    "url": "https://lists.blocklist.de/lists/all.txt",
+    "interval": 1800,
+    "minimum": 1000,
+    "family": null,
+    "format": "lines"
+  },
+  "cins": {
+    "label": "CINS Army",
+    "group": "malicious",
+    "url": "https://cinsscore.com/list/ci-badguys.txt",
+    "interval": 3600,
+    "minimum": 1000,
+    "family": 4,
+    "format": "lines"
+  },
+  "et": {
+    "label": "Emerging Threats · compromised hosts",
+    "group": "malicious",
+    "url": "https://rules.emergingthreats.net/blockrules/compromised-ips.txt",
+    "interval": 43200,
+    "minimum": 100,
+    "family": null,
+    "format": "lines"
+  },
+  "ipsum": {
+    "label": "IPsum · 3+ lists",
+    "group": "malicious",
+    "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt",
+    "interval": 86400,
+    "minimum": 1000,
+    "family": null,
+    "format": "lines"
+  },
+  "proxifly": {
+    "label": "Proxifly · proxy endpoints",
+    "group": "proxy",
+    "url": "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.json",
+    "interval": 300,
+    "minimum": 100,
+    "family": null,
+    "format": "ip"
+  },
+  "monosans": {
+    "label": "Monosans · exit addresses",
+    "group": "proxy",
+    "url": "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies.json",
+    "interval": 3600,
+    "minimum": 10,
+    "family": null,
+    "format": "exit_ip"
+  },
+  "socks": {
+    "label": "FireHOL · SOCKS 7d",
+    "group": "proxy",
+    "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/socks_proxy_7d.ipset",
+    "interval": 600,
+    "minimum": 50,
+    "family": 4,
+    "format": "firehol"
+  },
+  "web": {
+    "label": "FireHOL · web proxies 7d",
+    "group": "proxy",
+    "url": "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/sslproxies_7d.ipset",
+    "interval": 600,
+    "minimum": 50,
+    "family": 4,
+    "format": "firehol"
+  },
+  "tor": {
+    "label": "Tor Project · exit nodes",
+    "group": "tor",
+    "url": "https://check.torproject.org/torbulkexitlist",
+    "interval": 1800,
+    "minimum": 100,
+    "family": null,
+    "format": "lines"
+  },
+  "vpn4": {
+    "label": "X4BNet · IPv4",
+    "group": "vpn",
+    "url": "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv4.txt",
+    "interval": 21600,
+    "minimum": 1000,
+    "family": 4,
+    "format": "lines"
+  },
+  "vpn6": {
+    "label": "X4BNet · IPv6",
+    "group": "vpn",
+    "url": "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv6.txt",
+    "interval": 21600,
+    "minimum": 50,
+    "family": 6,
+    "format": "lines"
+  },
+  "google": {
+    "label": "Google · common crawlers",
+    "group": "bots",
+    "url": "https://developers.google.com/static/crawling/ipranges/common-crawlers.json",
+    "interval": 21600,
+    "minimum": 20,
+    "family": null,
+    "format": "prefixes"
+  },
+  "special": {
+    "label": "Google · special crawlers",
+    "group": "bots",
+    "url": "https://developers.google.com/static/crawling/ipranges/special-crawlers.json",
+    "interval": 21600,
+    "minimum": 10,
+    "family": null,
+    "format": "prefixes"
+  },
+  "bing": {
+    "label": "Bingbot",
+    "group": "bots",
+    "url": "https://www.bing.com/toolbox/bingbot.json",
+    "interval": 21600,
+    "minimum": 5,
+    "family": null,
+    "format": "prefixes"
+  },
+  "apple": {
+    "label": "Applebot",
+    "group": "bots",
+    "url": "https://search.developer.apple.com/applebot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "duck": {
+    "label": "DuckDuckBot",
+    "group": "bots",
+    "url": "https://duckduckgo.com/duckduckbot.json",
+    "interval": 21600,
+    "minimum": 10,
+    "family": null,
+    "format": "prefixes"
+  },
+  "ccbot": {
+    "label": "Common Crawl",
+    "group": "bots",
+    "url": "https://index.commoncrawl.org/ccbot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "amazon": {
+    "label": "Amazonbot",
+    "group": "bots",
+    "url": "https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "amznsearch": {
+    "label": "Amzn-SearchBot",
+    "group": "bots",
+    "url": "https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "amznuser": {
+    "label": "Amzn-User",
+    "group": "bots",
+    "url": "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "gpt": {
+    "label": "GPTBot",
+    "group": "bots",
+    "url": "https://openai.com/gptbot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "oaisearch": {
+    "label": "OAI-SearchBot",
+    "group": "bots",
+    "url": "https://openai.com/searchbot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "oaiads": {
+    "label": "OAI-AdsBot",
+    "group": "bots",
+    "url": "https://openai.com/adsbot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "chatgpt": {
+    "label": "ChatGPT-User",
+    "group": "bots",
+    "url": "https://openai.com/chatgpt-user.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "claude": {
+    "label": "Anthropic crawlers",
+    "group": "bots",
+    "url": "https://claude.com/crawling/bots.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "perplexity": {
+    "label": "PerplexityBot",
+    "group": "bots",
+    "url": "https://www.perplexity.ai/perplexitybot.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  },
+  "perplexityuser": {
+    "label": "Perplexity-User",
+    "group": "bots",
+    "url": "https://www.perplexity.ai/perplexity-user.json",
+    "interval": 21600,
+    "minimum": 1,
+    "family": null,
+    "format": "prefixes"
+  }
+}

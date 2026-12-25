@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+FROM rust:1.91-slim-bookworm AS builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY sources.json ./
+COPY src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release && mkdir /bin-out && cp target/release/mirsox-agent target/release/control target/release/collector target/release/origin target/release/bootstrap /bin-out/
+
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.title="MirsOx" \
+      org.opencontainers.image.description="Self-hosted web application firewall with Rust enforcement and operations services"
+COPY --from=builder /bin-out/ /usr/local/bin/
+USER 101:101
+CMD ["mirsox-agent"]

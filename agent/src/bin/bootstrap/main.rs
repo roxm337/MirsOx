@@ -1,0 +1,380 @@
+//! One-shot startup. Only the volume ownership step needs root.
+mod preflight;
+use mirsox_agent::{
+    ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
+    publish, snapshot, validate,
+};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::{fs::chown, process::CommandExt},
+    process::Command,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    origins: HashMap<String, Origin>,
+    sites: Vec<Registration>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    service: String,
+    port: u16,
+    #[serde(default = "secure")]
+    tls: bool,
+}
+fn secure() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    id: String,
+    host: String,
+    origin: String,
+    routes: Vec<Route>,
+    initial: Policy,
+    client_ip: Option<ClientIp>,
+    crs_bans: Option<mirsox_agent::CrsBans>,
+    /// Accept `;` in paths. Some servers ignore the text after it, which would let
+    /// `/admin;x` reach `/admin` without matching its rules or route limits.
+    #[serde(default)]
+    path_parameters: bool,
+}
+
+struct Plan {
+    deployment: Deployment,
+    initial: Vec<Value>,
+    nginx: String,
+}
+
+#[cfg(test)]
+fn compile(raw: &str) -> Result<Plan, ServiceError> {
+    compile_with(raw, Default::default())
+}
+fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan, ServiceError> {
+    let config: Config = toml::from_str(raw)?;
+    let id = Regex::new(r"^[a-z][a-z0-9-]{0,31}$")?;
+    let host = Regex::new(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")?;
+    let path = Regex::new(r"^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*$")?;
+    if !(1..=100).contains(&config.sites.len()) {
+        return Err("Expected 1 to 100 sites".into());
+    }
+    for (key, origin) in &config.origins {
+        if !id.is_match(key) || !id.is_match(&origin.service) || origin.port == 0 {
+            return Err("Invalid origin".into());
+        }
+    }
+    let generation = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    let mut nginx = format!(include_str!("health.conf"), generation = generation);
+    let mut sites = Vec::new();
+    let mut initial = Vec::new();
+    for entry in config.sites {
+        let origin = config
+            .origins
+            .get(&entry.origin)
+            .ok_or("Missing approved origin")?;
+        let site = Site {
+            id: entry.id,
+            host: entry.host,
+            routes: entry.routes,
+            client_ip: entry.client_ip,
+            crs_bans: entry.crs_bans,
+            geo,
+        };
+        if site.crs_bans.as_ref().is_some_and(|b| !b.valid()) {
+            return Err("Invalid CRS ban threshold or duration".into());
+        }
+        if !id.is_match(&site.id)
+            || site.host.len() > 253
+            || !host.is_match(&site.host)
+            || sites
+                .iter()
+                .any(|s: &Site| s.id == site.id || s.host == site.host)
+            || !(1..=64).contains(&site.routes.len())
+        {
+            return Err("Invalid or duplicate site, hostname or route count".into());
+        }
+        let mut routes = HashSet::new();
+        let mut paths = HashSet::new();
+        for route in &site.routes {
+            if !id.is_match(&route.id)
+                || !routes.insert(&route.id)
+                || route.path.len() > 200
+                || !path.is_match(&route.path)
+                || matches!(
+                    route.path.trim_end_matches('/'),
+                    "/_waf_check" | "/_waf_verify"
+                )
+                || !paths.insert(route.path.trim_end_matches('/'))
+            {
+                return Err("Invalid or duplicate route ID or path".into());
+            }
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        if entry.initial.defense.attack_until > now + 86400 {
+            return Err("Under Attack mode must expire within 24 hours".into());
+        }
+        initial.push(validate(entry.initial, &site)?);
+        let (geo, identity) = identity_rules(&site, sites.len())?;
+        nginx.push_str(&geo);
+        nginx.push_str(&server(
+            &site,
+            origin,
+            &generation,
+            &identity,
+            entry.path_parameters,
+        ));
+        sites.push(site);
+    }
+    Ok(Plan {
+        deployment: Deployment { generation, sites },
+        initial,
+        nginx,
+    })
+}
+
+// Give each server a separate geo variable. A resolved address still inside
+// the proxy pool means no distinct client was established. Reject it before
+// it can consume a shared quota or become the target of an operator ban.
+fn identity_rules(site: &Site, index: usize) -> Result<(String, String), ServiceError> {
+    let Some(config) = &site.client_ip else {
+        return Ok(Default::default());
+    };
+    let (header, recursive) = match config.header {
+        ClientHeader::ForwardedFor => ("X-Forwarded-For", "on"),
+        ClientHeader::Cloudflare => ("CF-Connecting-IP", "off"),
+        ClientHeader::RealIp => ("X-Real-IP", "off"),
+    };
+    if !(1..=1024).contains(&config.trusted_proxies.len()) {
+        return Err("Specify 1 to 1024 trusted proxy CIDRs".into());
+    }
+    let variable = format!("$waf_unresolved_{index}");
+    let mut geo = format!("geo $remote_addr {variable} {{\n    default 0;\n");
+    let mut directives = format!("real_ip_header {header};\n    real_ip_recursive {recursive};\n");
+    let mut seen = HashSet::new();
+    for net in &config.trusted_proxies {
+        if net.prefix_len() == 0
+            || net.addr() != net.network()
+            || !seen.insert(net)
+            || net.addr() != net.addr().to_canonical()
+        {
+            return Err(format!("Invalid or duplicate trusted proxy CIDR for {}", site.id).into());
+        }
+        geo.push_str(&format!("    {net} 1;\n"));
+        directives.push_str(&format!("    set_real_ip_from {net};\n"));
+    }
+    geo.push_str("}\n");
+    directives.push_str(&format!("    if ({variable}) {{ return 400; }}"));
+    Ok((geo, directives))
+}
+
+// All interpolated fields are validated above. Neither API text nor policy
+// values are allowed to contribute nginx directives.
+fn server(
+    site: &Site,
+    origin: &Origin,
+    generation: &str,
+    identity: &str,
+    path_parameters: bool,
+) -> String {
+    let mut locations = String::new();
+    for route in &site.routes {
+        let path = route.path.trim_end_matches('/');
+        let mut add = |pattern: &str| {
+            locations.push_str(&format!(
+                include_str!("route.conf"),
+                pattern = pattern,
+                route = route.id,
+                upgrade = if route.websocket { "$ws" } else { "\"\"" },
+                scheme = if origin.tls { "https" } else { "http" },
+                service = origin.service,
+                id = site.id
+            ));
+        };
+        if path.is_empty() {
+            add("/");
+        } else {
+            add(&format!("= {path}"));
+            add(&format!("^~ {path}/"));
+        }
+    }
+    if !site.routes.iter().any(|r| r.path == "/") {
+        locations.push_str("    location / { return 404; }\n");
+    }
+    format!(
+        include_str!("site.conf"),
+        service = origin.service,
+        port = origin.port,
+        host = site.host,
+        host_pattern = site.host.replace('.', "[.]"),
+        id = site.id,
+        generation = generation,
+        identity = identity,
+        parameters = if path_parameters {
+            ""
+        } else {
+            "if ($path_parameters) { return 400; }"
+        },
+        locations = locations
+    )
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn initialize() -> Result<(), ServiceError> {
+    let geo = mirsox_agent::geo::Geo::open()?.availability();
+    let plan = compile_with(&fs::read_to_string("/config/sites.toml")?, geo)?;
+    let (mut db, conn) = database("waf")?.connect(tokio_postgres::NoTls).await?;
+    tokio::spawn(conn);
+    let tx = db.transaction().await?;
+    tx.query_one("SELECT pg_advisory_xact_lock(29240)", &[])
+        .await?;
+    tx.batch_execute(include_str!("schema.sql")).await?;
+    let control = fs::read_to_string("/run/secrets/db_control")?;
+    let collector = fs::read_to_string("/run/secrets/db_collector")?;
+    tx.query_one(
+        "SELECT set_config('waf.waf_control',$1,true),set_config('waf.waf_collector',$2,true)",
+        &[&control.trim(), &collector.trim()],
+    )
+    .await?;
+    tx.batch_execute(include_str!("roles.sql")).await?;
+    let seed = tx
+        .prepare(
+            "INSERT INTO revisions(site,revision,policy) VALUES($1,1,$2) ON CONFLICT DO NOTHING",
+        )
+        .await?;
+    for (site, policy) in plan.deployment.sites.iter().zip(&plan.initial) {
+        tx.execute(&seed, &[&site.id, policy]).await?;
+    }
+    let policies = snapshot(tx.client(), &plan.deployment).await?;
+    tx.commit().await?;
+    mirsox_agent::signed_policy::initialize(&policies)?;
+    publish("/rendered/sites.json", &plan.deployment)?;
+    atomic_write("/rendered/sites.conf", |writer| {
+        writer.write_all(plan.nginx.as_bytes())
+    })?;
+    Ok(())
+}
+
+fn main() -> Result<(), ServiceError> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd, file, dir] if cmd == "check" => return preflight::check(file, dir),
+        [cmd] if cmd == "initialize" => return initialize(),
+        [] => {}
+        _ => return Err("Usage: bootstrap check <sites.toml> <certificate directory>".into()),
+    }
+    for (dir, id) in [
+        ("/state", 10001),
+        ("/policy-trust", 10001),
+        ("/geo-cache", 10001),
+        ("/rendered", 10001),
+        ("/telemetry", 10001),
+        ("/buffer", 10001),
+        ("/run/waf", 101),
+        ("/run/intel", 101),
+    ] {
+        chown(dir, Some(id), Some(id))?;
+    }
+    Err(Command::new(std::env::current_exe()?)
+        .arg("initialize")
+        .gid(10001)
+        .uid(10001)
+        .exec()
+        .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const FIXTURE: &str = r#"
+[origins.app]
+service="origin"
+port=8443
+[[sites]]
+id="shop"
+host="shop.test"
+origin="app"
+routes=[{id="shop",path="/cart/"}]
+[sites.initial.filters]
+bots="block"
+[sites.initial.quotas]
+shop={requests=1,seconds=10}
+"#;
+    #[test]
+    fn proxy_trust_is_explicit_and_scoped() {
+        assert!(!compile(FIXTURE).unwrap().nginx.contains("set_real_ip_from"));
+        let config = |header: &str, nets: &str| {
+            format!("{FIXTURE}\n[sites.client_ip]\nheader='{header}'\ntrusted_proxies=[{nets}]")
+        };
+        for nets in [
+            "",
+            "'0.0.0.0/0'",
+            "'::/0'",
+            "'192.0.2.1/24'",
+            "'192.0.2.1/32','192.0.2.1/32'",
+            "'any'",
+        ] {
+            assert!(compile(&config("X-Forwarded-For", nets)).is_err());
+        }
+        let nets = "'192.0.2.1/32','2001:db8::/48'";
+        assert!(compile(&config("Host", nets)).is_err());
+        for h in ["X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"] {
+            let output = compile(&config(h, nets)).unwrap().nginx;
+            assert!(output.contains("set_real_ip_from 2001:db8::/48;"));
+            assert_eq!(
+                output.contains("real_ip_recursive on;"),
+                h == "X-Forwarded-For"
+            );
+        }
+    }
+
+    #[test]
+    fn segment_boundaries_and_defaults() {
+        let plan = compile(FIXTURE).unwrap();
+        assert!(plan.nginx.contains("location = /cart {"));
+        assert!(plan.nginx.contains("location ^~ /cart/ {"));
+        assert!(plan.nginx.contains("location / { return 404; }"));
+        assert!(plan.nginx.contains("upstream waf_origin_shop {"));
+        assert!(plan.nginx.contains("server origin:8443;"));
+        assert!(plan.nginx.contains("keepalive 32;"));
+        assert!(plan.nginx.contains("proxy_ssl_name origin;"));
+        assert!(plan.nginx.contains("proxy_pass https://waf_origin_shop;"));
+        assert_eq!(plan.initial[0]["filters"]["malicious"], "observe");
+    }
+    #[test]
+    fn path_parameters_are_refused_unless_enabled() {
+        let check = "if ($path_parameters) { return 400; }";
+        assert!(compile(FIXTURE).unwrap().nginx.contains(check));
+        let allowed = FIXTURE.replace("host=", "path_parameters=true\nhost=");
+        assert!(!compile(&allowed).unwrap().nginx.contains(check));
+    }
+    #[test]
+    fn reject_invalid_config_before_rendering() {
+        for (from, to) in [
+            ("shop.test", "bad;host.test"),
+            ("service=\"origin\"", "service=\"127.0.0.1\""),
+            ("/cart/", "/cart;"),
+            ("requests=1", "requests=0"),
+            ("seconds=10", "seconds=10,extra=1"),
+            ("port=8443", "port=0"),
+            ("origin=\"app\"", "origin=\"missing\""),
+            (
+                "path=\"/cart/\"}",
+                "path=\"/cart/\"},{id=\"other\",path=\"/cart\"}",
+            ),
+        ] {
+            assert!(compile(&FIXTURE.replace(from, to)).is_err(), "{to}");
+        }
+    }
+}

@@ -1,0 +1,341 @@
+mod accounts;
+mod bans;
+mod dbip;
+mod feeds;
+mod investigation;
+mod monitoring;
+mod operations;
+mod policies;
+mod reports;
+mod resources;
+
+use axum::{
+    Json, Router,
+    extract::{Extension, Path, Query, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, put},
+};
+use deadpool_postgres::{Manager, Pool};
+use mirsox_agent::{Deployment, database, deployment, publish};
+use redis::aio::ConnectionManager;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs, io,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio_postgres::{NoTls, types::ToSql};
+
+#[derive(Clone)]
+struct App(Arc<Services>);
+struct Services {
+    config: Deployment,
+    pool: Pool,
+    enforcement: Pool,
+    viewers: Arc<Semaphore>,
+    cache: ConnectionManager,
+    shared: bool,
+    admin: String,
+    viewer: String,
+    feeds: feeds::Status,
+    intel: reqwest::Client,
+    report_hook: Option<monitoring::Hook>,
+    resources: resources::Monitor,
+    streams: monitoring::Streams,
+    publication: Mutex<()>,
+    republish: Notify,
+    tracking: Mutex<Vec<(String, u64)>>,
+}
+
+#[derive(Clone, Copy)]
+struct Role {
+    operator: bool,
+}
+
+#[derive(Debug)]
+struct Error(StatusCode, &'static str);
+type Api<T = Json<Value>> = Result<T, Error>;
+const INVALID: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, "Invalid or missing field");
+const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, "Operator access required");
+const STORAGE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "Storage unavailable");
+const UNKNOWN: Error = Error(StatusCode::NOT_FOUND, "Unknown site");
+const BUSY: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "Too many concurrent reads");
+
+// Viewer requests can hold at most four of the six read connections. Publication,
+// bans and other operator writes use a separate pool that reads never touch.
+const READERS: usize = 6;
+const VIEWERS: usize = 4;
+const WRITERS: usize = 2;
+const WAIT: Duration = Duration::from_secs(3);
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let mut res = (self.0, Json(json!({"detail":self.1}))).into_response();
+        if self.0 == StatusCode::UNAUTHORIZED {
+            res.headers_mut()
+                .insert(header::WWW_AUTHENTICATE, "Bearer".parse().unwrap());
+        }
+        res
+    }
+}
+impl From<tokio_postgres::Error> for Error {
+    fn from(error: tokio_postgres::Error) -> Self {
+        eprintln!("Database operation failed ({:?})", error.code());
+        STORAGE
+    }
+}
+impl From<redis::RedisError> for Error {
+    fn from(_: redis::RedisError) -> Self {
+        STORAGE
+    }
+}
+impl App {
+    async fn db(&self) -> Api<deadpool_postgres::Object> {
+        self.0.pool.get().await.map_err(|_| STORAGE)
+    }
+    async fn enforcement(&self) -> Api<deadpool_postgres::Object> {
+        self.0.enforcement.get().await.map_err(|_| STORAGE)
+    }
+    fn site(&self, id: &str) -> Api<&mirsox_agent::Site> {
+        self.0
+            .config
+            .sites
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(UNKNOWN)
+    }
+    async fn list(&self, sql: &str, args: &[&(dyn ToSql + Sync)]) -> Api {
+        let db = self.db().await?;
+        let stmt = db.prepare_cached(sql).await?;
+        let rows = db.query(&stmt, args).await?;
+        Ok(Json(Value::Array(rows.iter().map(|r| r.get(0)).collect())))
+    }
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let (name, port) = host
+        .split_once(':')
+        .map_or((host, None), |(h, p)| (h, Some(p)));
+    if !matches!(name, "127.0.0.1" | "localhost") || port.is_some_and(|s| s.parse::<u16>().is_err())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut slot = None;
+    let mut actor = None;
+    let path = req
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or(req.uri(), |u| &u.0)
+        .path();
+    if path != "/" && !path.starts_with("/assets/") && path != "/v1/login" {
+        let supplied = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .map_or(&[][..], |v| v.as_bytes());
+        let (identity, operator) = match accounts::authorize(&app, supplied, path).await {
+            Ok(info) => info,
+            Err(e) => return e.into_response(),
+        };
+        if !operator
+            && req.method() != axum::http::Method::GET
+            && !(path == "/v1/session" && req.method() == axum::http::Method::DELETE)
+        {
+            return FORBIDDEN.into_response();
+        }
+        actor = identity.name.clone();
+        req.extensions_mut().insert(identity);
+        if !operator {
+            match tokio::time::timeout(WAIT, app.0.viewers.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => slot = Some(permit),
+                _ => return BUSY.into_response(),
+            }
+        }
+        req.extensions_mut().insert(Role { operator });
+    }
+    // Finish the handler even if its client leaves. Dropping it during a query would
+    // return a busy connection to the pool, and later callers would queue behind it.
+    let mut res = tokio::spawn(async move {
+        let _slot = slot;
+        accounts::ACTOR.scope(actor, next.run(req)).await
+    })
+    .await
+    .unwrap_or_else(|_| STORAGE.into_response());
+    if matches!(
+        res.status(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ) && res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|h| h.as_bytes().starts_with(b"text/plain"))
+    {
+        res = INVALID.into_response();
+    }
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            .parse()
+            .unwrap(),
+    );
+    res
+}
+
+async fn asset(Path(file): Path<String>) -> Response {
+    let mime = match file.as_str() {
+        "index.html" => "text/html; charset=utf-8",
+        "console.js" | "visuals.js" => "text/javascript; charset=utf-8",
+        "world.json" => "application/json",
+        "style.css" => "text/css",
+        "icon.svg" => "image/svg+xml",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match tokio::fs::read(format!("/assets/{file}")).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn routes(app: App) -> Router {
+    Router::new()
+        .route("/", get(|| asset(Path("index.html".into()))))
+        .route("/assets/{file}", get(asset))
+        .route(
+            "/v1/login",
+            get(|State(app): State<App>| async move { Json(json!({"shared":app.0.shared})) })
+                .post(accounts::login)
+                .layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/v1/session",
+            get(accounts::session).delete(accounts::logout),
+        )
+        .route("/v1/sites", get(accounts::sites))
+        .route("/v1/databases", get(dbip::status))
+        .route("/v1/resources", get(resources::status))
+        .route("/metrics", get(resources::metrics))
+        .route("/v1/feeds", get(feeds::status))
+        .nest(
+            "/v1/sites/{site}",
+            Router::new()
+                .route("/", get(policies::get_site).put(policies::update))
+                .route("/revisions", get(policies::history))
+                .route("/revisions/{revision}", get(policies::version))
+                .route("/bans", get(bans::list).post(bans::ban))
+                .route("/bans/{address}", delete(bans::lift))
+                .route("/audit", get(operations::audit))
+                .route(
+                    "/thresholds",
+                    get(operations::thresholds).put(operations::configure),
+                )
+                .route("/incidents", get(operations::cases))
+                .route("/incidents/{id}", put(operations::triage))
+                .route("/bots", get(investigation::bots))
+                .route("/clients/{reference}", get(investigation::client))
+                .route("/lookup", axum::routing::post(investigation::lookup))
+                .route("/profile", put(policies::profile))
+                .route("/live", get(monitoring::live))
+                .route("/live-snapshot", get(monitoring::snapshot))
+                .route("/geography", get(reports::geography))
+                .route("/schedule", get(reports::schedule).put(reports::configure))
+                .route("/archive/{seq}", get(reports::archive))
+                .route("/report", get(monitoring::report))
+                .route("/events", get(operations::events))
+                .route("/overview", get(operations::overview)),
+        )
+        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .with_state(app)
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("account") {
+        return accounts::cli().await;
+    }
+    let token = |name: &str| -> io::Result<String> {
+        let raw = fs::read_to_string(format!("/run/secrets/{name}_token"))?;
+        let value = raw.trim();
+        if value.len() < 32 || !value.is_ascii() {
+            return Err(io::Error::other("Invalid management token"));
+        }
+        Ok(format!("Bearer {value}"))
+    };
+    let admin = token("admin")?;
+    let viewer = token("viewer")?;
+    if admin == viewer {
+        return Err("Management tokens must differ".into());
+    }
+    let config = deployment()?;
+    let connect = |config, size| {
+        Pool::builder(Manager::new(config, NoTls))
+            .max_size(size)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .wait_timeout(Some(WAIT))
+            .build()
+    };
+    let mut reads = database("waf_control")?;
+    reads.options("-c statement_timeout=10000");
+    let pool = connect(reads, READERS)?;
+    let enforcement = connect(database("waf_control")?, WRITERS)?;
+    let cache = mirsox_agent::cache("control")?
+        .get_connection_manager_with_config(
+            redis::aio::ConnectionManagerConfig::new()
+                .set_response_timeout(Duration::from_secs(1))
+                .set_connection_timeout(Duration::from_secs(1)),
+        )
+        .await?;
+    let app = App(Arc::new(Services {
+        intel: reqwest::Client::builder()
+            .unix_socket("/run/intel/lookup.sock")
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(1))
+            .build()?,
+        report_hook: monitoring::webhook("WAF_REPORT_WEBHOOK")?,
+        resources: resources::Monitor::start(),
+        streams: monitoring::streams(&config),
+        config,
+        pool,
+        enforcement,
+        viewers: Arc::new(Semaphore::new(VIEWERS)),
+        cache,
+        shared: std::env::var("WAF_SHARED_TOKENS").map_or(true, |v| v == "1"),
+        admin,
+        viewer,
+        feeds: feeds::start()?,
+        publication: Mutex::new(()),
+        republish: Notify::new(),
+        tracking: Mutex::default(),
+    }));
+    policies::sync(&app)
+        .await
+        .map_err(|_| "Cannot publish initial policies")?;
+    tokio::spawn(policies::repair(app.clone()));
+    bans::migrate(&app).await?;
+    if let Some(site) = app.0.config.sites.first() {
+        dbip::start(site.geo)?;
+    }
+    monitoring::start(app.clone()).await?;
+    tokio::spawn(reports::worker(app.clone()));
+    tokio::spawn(bans::watch_blocks(app.clone()));
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
+    axum::serve(listener, routes(app)).await?;
+    Ok(())
+}
