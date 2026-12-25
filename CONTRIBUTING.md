@@ -18,7 +18,7 @@ docker compose build
 docker compose up -d --no-build --wait
 ```
 
-The [README](README.md#run-locally) explains how to open the console and send test requests.
+The [README](README.md#quick-start) explains how to open the console and send test requests.
 
 ## Find your way around
 
@@ -31,6 +31,7 @@ The [README](README.md#run-locally) explains how to open the console and send te
 | `gateway/` | nginx and ModSecurity configuration |
 | `control/static/` | Operations console, in plain JavaScript with no build step |
 | `demo/` | Demo sites, integration checks, benchmarks and recovery tool |
+| `guides/` | User documentation |
 
 ## Check your change
 
@@ -43,7 +44,7 @@ Run the fast checks before every commit.
 uvx ruff check demo
 ```
 
-Then rebuild the image and run the integration checks that cover your change. Each one starts its own disposable stack and removes it afterwards.
+Then rebuild the image and run the integration checks that cover your change. Each one starts its own disposable stack with webhooks and list downloads turned off, and removes it afterwards.
 
 ```sh
 docker compose build
@@ -66,7 +67,7 @@ GitHub runs all of them on every pull request.
 1. Fork the repository and create a branch from `main`.
 2. Keep each pull request to one topic.
 3. Add a check that fails without your change. Changes that affect blocking, access or stored data always need one.
-4. Update the README when behavior or settings change, and add a line under **Unreleased** in the [changelog](CHANGELOG.md).
+4. Update the README or the matching guide when behavior or settings change, and add a line under **Unreleased** in the [changelog](CHANGELOG.md).
 5. Write commit subjects as [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(agent): reject empty route paths`.
 
 Never commit `.runtime/`, `.env`, GeoIP databases, tokens or real client addresses. Use the documentation ranges in examples: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`.

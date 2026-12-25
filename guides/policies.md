@@ -1,0 +1,80 @@
+# Write security policies
+
+![Security policies page with network filters and route limits](../.github/assets/policies.png)
+
+Firewall rules, exceptions, browser checks and automatic bans. Start every new control in **Observe**, review the matches, then enforce it.
+
+## Firewall rules and scoped exceptions
+
+Open **Security policies → Firewall rules → Add rule**. Enter a unique lowercase ID, choose conditions and start in **Observe**. Review the change, publish with a note and check the applied revision. Use **Move up** or **Move down** to change priority. Review matches by rule ID in **Traffic explorer** before switching to **Block**.
+
+Each site supports up to 64 ordered rules. All conditions on a rule must match. The first matching block wins even if an earlier rule observes or exempts traffic. Otherwise only the first matching rule applies. Built-in filters, bans, rate limits and CRS still run. A rule match may therefore accompany a different final decision. Expiration uses UTC and takes effect without republishing.
+
+| Condition | Behavior |
+| --- | --- |
+| Route and method | Exact configured route ID and original HTTP method |
+| Path prefix | Case-sensitive, decoded once, matching the path and its children on a segment boundary. For example, `/admin` matches `/admin/logs` and excludes `/administrator`. The agent receives the escaped path without the query over its private socket. |
+| Client IP | IPv4 or IPv6 CIDR checked against the resolved client address. The console converts a single address to a host prefix. |
+| User-Agent | Case-sensitive substring, up to 128 printable ASCII characters. This header alone cannot authorize an exception. |
+| Content-Type | An explicit media type such as `application/json`, ignoring case and parameters. |
+| Accept | Matches an explicit comma-separated media type, ignoring case and parameters including quality weights. Wildcards do not expand. |
+| Crawler IP list | Requires membership in the selected unexpired publisher list. A claimed crawler name alone is insufficient. IP membership identifies an address range and does not authenticate the process sending the request. |
+| Country and ASN | Optional [local databases](../geoip/README.md). Missing data disables the corresponding controls. |
+
+**Identify monitor** records a named monitoring service. Use the rule ID as the service name, enter a canonical address range controlled by the provider and a case-sensitive User-Agent substring, then optionally restrict the route, method or media type. A match records the rule ID and labels an otherwise allowed decision as Monitoring service. Normal blocks and quotas still apply. Review the provider ranges regularly. This is operator-defined attribution and provides no authentication. The gateway forwards media headers only for matching and excludes them from traffic records.
+
+**Exempt one filter** requires a route, one filter, an owner, an expiry and a client CIDR. For the Bots filter only, a specific published crawler list can supply the address scope. A missing or expired list stops matching. Other filters and custom blocks remain active. For example, this entry under the policy's `rules` array exempts published Google crawler addresses from the bot filter for GET requests on the pages route until the specified Unix timestamp.
+
+```json
+{
+  "id": "search-crawler",
+  "action": "except",
+  "route": "pages",
+  "method": "GET",
+  "bot_source": "google",
+  "except": "bots",
+  "owner": "site-operations",
+  "expires": 1798761600
+}
+```
+
+Use `observe`, `monitor`, `block` or `except` in the API. The media fields are `content_type` and `accept`. Omit unused conditions. Review all existing rules when replacing a policy through the API. Traffic records include the matched custom rule ID and, when attributed, the crawler list ID. Search either ID in Traffic explorer. Rules and exceptions follow normal revision history and rollback.
+
+## Browser protection
+
+Open **Security policies → Browser protection**. Select dedicated browser routes, choose **Observe**, review the change and publish. Inspect the score and signals in **Traffic explorer** before enabling **Challenge**. Protection defaults to Off on every site. WebSocket routes are excluded. Keep APIs, callbacks and non-browser clients on separate routes.
+
+An example policy field for the demo shop is `"defense": {"mode":"observe","threshold":60,"routes":["pages"],"attack_until":0}`. Thresholds range from 1 to 100. Existing filter and firewall blocks still take priority.
+
+| Signal | Points |
+| --- | --- |
+| Observed malicious IP, VPN/proxy/Tor, bot, or missing user agent | 60, 35, 25 or 15 respectively, one signal per request |
+| At least half or three quarters of the rolling quota already consumed | 25 or 45 respectively |
+| Quota refusal on the route within two minutes while scoring | 25 |
+| Recent confirmed CRS block for the IP on this site | 40 for five minutes after detection |
+
+Scores stop at 100. CRS history depends on event collection and asynchronous processing. A missing signal can reflect processing delay or an outage. Inspect **Browser challenge** and **Verification required** events to see how the threshold affects visitors.
+
+At or above the threshold in Challenge mode, an HTML GET receives a 403 page that exchanges a single-use, 60-second ticket at the reserved `POST /_waf_verify` endpoint and reloads the page. Other requests requiring verification receive a plain 403. The gateway never replays a submitted body. The check requires JavaScript and cookies. Automated clients can complete it too.
+
+The five-minute `__Host-waf_clearance` cookie is Secure, HttpOnly and SameSite=Lax. It applies across selected routes on one site and is bound to the policy revision, IP and user agent. Bans, quotas and request inspection still apply. The signing key is local to one agent process. Restarting the agent invalidates passes, and multiple independent replicas cannot share them.
+
+**Under Attack** sets the score to 100, requires verification and halves selected route quotas, rounding up. This overrides Off and Observe. Choose 15 minutes, one hour or four hours in the console. The timer starts at review. The API accepts an absolute Unix expiry in seconds up to 24 hours ahead. The agent returns to the configured mode automatically at expiry. Publish with the timer set to Off to end it early.
+
+## CRS evidence and automatic bans
+
+In **Traffic explorer**, search for a six-digit rule ID or select **WAF inspection** and open a request. Confirmed inbound CRS blocks show the blocking rule, inbound anomaly score and up to 32 distinct matched rules with categories and severities. A generic inspection response without a matching block record has no strike. Historical events are not backfilled.
+
+The collector matches the site hostname and gateway request ID. It requires an inbound threshold denial (949110 or 949111) and a local inspection 403. It retains at most 4,096 pending requests for up to 30 seconds. Connector format changes, truncated messages and packet loss can leave evidence incomplete. Verify attribution with the integration suite after gateway upgrades.
+
+Each confirmed request counts once per site and client in a rolling 15-minute window. The event detail shows that count at the time of the request. Bot, reputation, manual ban, rate limit and upstream responses do not add strikes. Automatic bans are **off by default**. Before opting in, verify client attribution and review observed blocks for false positives and shared client addresses.
+
+To enable a site, add this example field inside its `[[sites]]` entry before nested tables, then recreate the stack.
+
+```toml
+crs_bans = { threshold = 5, seconds = 60, max_seconds = 900 }
+```
+
+The first five strikes in this example trigger a 60-second ban of the IPv4 address or IPv6 /64. Strikes from all addresses in one /64 count together. For each additional five strikes in the window, the duration of a new ban doubles up to 900 seconds. The threshold accepts 2–10,000 and durations accept 1–86,400 seconds with the maximum at least as long as the initial duration. Active bans keep their existing expiry. Check **System health** for the site setting, **IP bans** to review or lift bans and **Audit log** for requested and completed actions.
+
+The control service checks new confirmed blocks every two seconds when any site opts in. It skips historical events at startup and ignores triggers older than 30 seconds. After restart, new blocks can still count earlier strikes inside the 15-minute window. Removing the field stops new automatic bans after redeployment. Existing bans expire normally and lifting one leaves the strike history intact.

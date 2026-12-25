@@ -10,5 +10,5 @@
 
 - [ ] The pull request covers one topic
 - [ ] Changes to blocking, access or stored data come with a check
-- [ ] README and changelog are updated, if behavior or settings changed
+- [ ] Guides and changelog are updated, if behavior or settings changed
 - [ ] No secrets, tokens, GeoIP databases or real client addresses are included
