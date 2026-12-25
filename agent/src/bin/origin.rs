@@ -32,5 +32,27 @@ async fn main() -> std::io::Result<()> {
             ),
         _ => return Err(std::io::Error::other("Specify catalog or forum")),
     };
+    // Only the isolated evidence overlay enables receipts. Record arrival even
+    // when the origin later returns an error or switches protocols.
+    let app = if std::env::var("MIRSOX_DEMO_RECEIPTS").as_deref() == Ok("1") {
+        let service = std::env::args().nth(1).unwrap();
+        app.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let id = req
+                    .headers()
+                    .get("x-request-id")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .unwrap_or("invalid");
+                println!(
+                    "MIRSOX_RECEIPT {}",
+                    json!({"id":id,"source":"origin","service":service})
+                );
+                next.run(req)
+            },
+        ))
+    } else {
+        app
+    };
     axum::serve(tokio::net::TcpListener::bind("0.0.0.0:8000").await?, app).await
 }

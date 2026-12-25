@@ -414,6 +414,7 @@ impl Batch {
 }
 
 fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<()> {
+    let receipts = std::env::var("MIRSOX_DEMO_RECEIPTS").as_deref() == Ok("1");
     let mut pending = crs::Pending::new();
     let mut buf = [0; 4097];
     loop {
@@ -428,6 +429,9 @@ fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<
             continue;
         };
         if prefix.ends_with(" crs") {
+            if receipts {
+                crs::demo_marker(message);
+            }
             pending.record(message);
             continue;
         }
@@ -436,6 +440,15 @@ fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<
         }
         let mut packet = serde_json::from_str::<Packet>(message).ok();
         if let Some(Packet::Request(req)) = &mut packet {
+            if receipts && req.id.len() == 32 && req.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                println!(
+                    "MIRSOX_RECEIPT {}",
+                    serde_json::json!({
+                        "source":"edge","id":req.id,"host":req.site,"route":req.route,
+                        "status":req.status,"check":req.check_status,"upstream":req.origin
+                    })
+                );
+            }
             req.evidence = pending.take(&req.site, &req.id).map(Box::new);
         }
         if tx.blocking_send(packet).is_err() {

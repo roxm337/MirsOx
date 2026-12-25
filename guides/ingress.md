@@ -69,3 +69,34 @@ Matching files establish consistency on disk. Review the effective nginx configu
 CI compares the [two-site demo](../demo/routes.json) and the [restricted fixture](../demo/fixtures/restricted.json) with output from the compiler. Review changes to each binding, location, check and digest before updating these fixtures. Commit only synthetic examples. A fixture comparison cannot detect an unchanged declaration paired with a changed external include.
 
 Independent review should cover both fixtures, trusted-proxy identity, early rejection, CRS header and body inspection, agent failures, origin isolation and the WebSocket boundary. Record the reviewer, build, effective configuration and redacted decision and origin evidence privately. Independent sign-off is pending. Follow the [security policy](../SECURITY.md) for discrepancies.
+
+## Private demo receipts
+
+Use the evidence overlay only with disposable sites and synthetic traffic. It enables additional logging and changes the rules loaded by ModSecurity. Keep audit logging off. The normal stack has no marker rules and receipt output is off by default.
+
+Run from a fresh demo checkout with the demo certificates initialized and the project image built. Choose free loopback ports. Use the same shell for the full session.
+
+```bash
+export COMPOSE_PROJECT_NAME="mirsox-receipts-$$"
+export COMPOSE_FILE=compose.yaml:demo/compose.evidence.yaml
+export WAF_FEEDS=0 WAF_DBIP_UPDATES=0 WAF_TLS_PORT=0 WAF_ADMIN_PORT=0
+docker compose up --no-build --wait
+docker compose port gateway 8443
+```
+
+Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
+
+After requests finish and WebSockets close, capture a snapshot before stopping the disposable stack.
+
+```bash
+umask 077
+set -o pipefail
+docker compose logs --no-color --no-log-prefix gateway collector catalog forum \
+  | python3 demo/ingress_report.py > .runtime/ingress-report.json
+jq 'del(.records)' .runtime/ingress-report.json
+docker compose down --volumes
+```
+
+The report joins gateway decisions, private telemetry, marker IDs and independent origin arrivals by request ID. The agent status is observed by nginx. A forwarded application request should have a header marker, an agent 204 and a receipt from the configured service. An application 404 can still have an origin receipt. A local refusal should have none. The verification marker does not establish the ticket outcome.
+
+Check request counts against the traffic you sent. Review missing records, duplicate IDs, unexpected origins, unseen route IDs and the expected body marker count. Lost telemetry, rotated logs and in-flight requests can produce incomplete evidence. A request missing from every source is invisible. The report limits snapshots to 10,000 IDs and uses the checked-in demo inventory as its reference. It cannot distinguish exact and prefix locations sharing a route ID. An empty issue list alone cannot establish release coverage. CI validates the overlay configuration. Live reconciliation remains an operator step.

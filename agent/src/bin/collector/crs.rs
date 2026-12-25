@@ -52,6 +52,28 @@ fn category(family: u32) -> &'static str {
     }
 }
 
+// Only the demo overlay mounts this rule file. Never print a connector line.
+pub fn demo_marker(line: &str) -> Option<()> {
+    let prefix = PREFIX.captures(line)?;
+    if &prefix[2] != "Warning."
+        || line.matches("[file \"").count() != 1
+        || field(line, "[file \"")? != "/etc/modsecurity.d/owasp-crs/rules/REQUEST-901-MIRSOX.conf"
+    {
+        return None;
+    }
+    let phase = match field(line, "[id \"")? {
+        "10001" => "headers",
+        "10002" => "body",
+        "10003" => "verification",
+        _ => return None,
+    };
+    let id = field(line, "[unique_id \"")?;
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        println!("MIRSOX_RECEIPT {}", json!({"id":id,"source":phase}));
+    }
+    Some(())
+}
+
 #[derive(Default)]
 struct Matches {
     rules: Vec<(u32, u8)>,
