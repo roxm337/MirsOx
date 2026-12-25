@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Is this a way around a rule, a ban or access control?** Use the [private report form](https://github.com/roxm337/MirsOx/security/advisories/new) instead.
+        Remove tokens, hostnames and real client addresses before you paste anything.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from the local demo if you can.
+      placeholder: |
+        1. Set the bots filter to block on the shop site
+        2. Send `curl ...`
+        3. See ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Gateway (nginx, CRS)
+        - Policy agent
+        - Console or API
+        - Event collection
+        - IP lists or GeoIP
+        - Accounts and roles
+        - Setup, upgrade or recovery
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, processor type and `docker compose version`
+      placeholder: Ubuntu 24.04, x86-64, Compose v2.40
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: For example `docker compose logs --tail=50 agent control gateway`
+      render: text
