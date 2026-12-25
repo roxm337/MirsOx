@@ -103,11 +103,13 @@ fn install(
     let probe = "8.8.8.8".parse()?;
     let valid = match kind {
         COUNTRY => db
-            .lookup::<maxminddb::geoip2::Country>(probe)?
-            .and_then(|c| c.country?.iso_code)
+            .lookup(probe)?
+            .decode::<maxminddb::geoip2::Country>()?
+            .and_then(|c| c.country.iso_code)
             .is_some(),
         ASN => db
-            .lookup::<maxminddb::geoip2::Asn>(probe)?
+            .lookup(probe)?
+            .decode::<maxminddb::geoip2::Asn>()?
             .and_then(|a| a.autonomous_system_number)
             .is_some(),
         _ => false,
