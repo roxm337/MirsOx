@@ -4,6 +4,14 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Changed
+
+- The gateway image now uses nginx 1.30.9.
+
+### Security
+
+- Updated `maxminddb` to 0.27 for [GHSA-mj73-j457-8x9q](https://github.com/advisories/GHSA-mj73-j457-8x9q). MirsOx never used the affected function.
+
 ## [0.1.0] - 2026-12-25
 
 First public release.

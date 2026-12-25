@@ -133,13 +133,15 @@ impl Geo {
     pub fn country(&self, ip: IpAddr) -> Option<&str> {
         self.country
             .as_ref()?
-            .lookup::<geoip2::Country>(ip)
+            .lookup(ip)
+            .ok()?
+            .decode::<geoip2::Country>()
             .ok()??
-            .country?
+            .country
             .iso_code
     }
     pub fn network(&self, ip: IpAddr) -> Option<geoip2::Asn<'_>> {
-        self.asn.as_ref()?.lookup::<geoip2::Asn>(ip).ok()?
+        self.asn.as_ref()?.lookup(ip).ok()?.decode().ok()?
     }
     pub fn asn(&self, ip: IpAddr) -> Option<u32> {
         self.network(ip)?.autonomous_system_number
