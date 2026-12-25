@@ -33,6 +33,10 @@ def run():
     def sql(query):
         return compose("exec", "-T", "db", "psql", "-U", "waf", "-qAt", "-c", query)
 
+    def workers():
+        children = compose("exec", "-T", "gateway", "cat", "/proc/1/task/1/children")
+        return set(children.split())
+
     def visit(bot=False):
         conn = http.client.HTTPSConnection("shop.test", port, context=ctx, timeout=3)
         try:
@@ -80,6 +84,11 @@ def run():
     )
     compose("restart", "-t", "2", "collector")
     eventually(lambda: buffer().get("pending", 0) > 2)
+    # Each nginx worker loses the first event it sends after the collector restarts.
+    # New workers connect to the new socket, which keeps the counts below exact.
+    old = workers()
+    compose("exec", "-T", "gateway", "nginx", "-s", "reload")
+    eventually(lambda: workers() and not old & workers())
     queued = buffer()["pending"]
     compose("start", "db")
     eventually(

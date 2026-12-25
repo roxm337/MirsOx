@@ -11,6 +11,8 @@ from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, eventually
 
 
 def run(directory):
+    # Containers read this folder as another user. Temporary folders are private on Linux.
+    directory.chmod(0o755)
     config = directory / "sites.toml"
     config.write_text(
         (ROOT / "demo/sites.toml")
