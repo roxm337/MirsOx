@@ -15,7 +15,7 @@
 
 ![The MirsOx console showing requests, blocks and rate limits for the demo shop](.github/assets/overview.png)
 
-Put MirsOx in front of one or more web applications. It inspects every request, applies separate rules to each site and shows you why something was blocked. Your applications need no code changes.
+Put MirsOx in front of one or more web applications. Configure inspection and policy checks for each site and investigate blocks in the console. The [route inventory](guides/ingress.md) shows which paths can reach an application. Your applications need no code changes.
 
 ## Features
 
@@ -73,7 +73,7 @@ flowchart LR
     control -->|signed policies| agent
 ```
 
-1. The **gateway** handles TLS, inspects the request and asks the agent for a decision.
+1. The **gateway** handles TLS and can reject traffic locally. Application routes are configured for CRS inspection and an agent decision. WebSocket coverage ends at the handshake.
 2. The **policy agent** checks rules, IP lists, bans and rate limits. If it cannot decide, the gateway answers 503 and does not let the request through.
 3. The **collector** stores a redacted event. If the database is down, it keeps events on disk and adds them later.
 4. The **console** publishes signed policies, which the agent loads without a restart.

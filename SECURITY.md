@@ -19,6 +19,8 @@ Please include:
 - the exact request or steps, and what you expected to happen
 - the effect, such as a rule that can be bypassed or data that becomes visible
 
+Report discrepancies between the [ingress contract](guides/ingress.md) and observed routing, inspection, site isolation or identity handling privately. Include the route class, build and expected decision. Omit live manifests, upstream names, client addresses, certificates and credentials.
+
 Test only systems you own or have permission to test. The local demo is enough to reproduce most problems.
 
 ## What happens next

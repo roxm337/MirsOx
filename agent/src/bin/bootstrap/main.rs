@@ -1,4 +1,5 @@
 //! One-shot startup. Only the volume ownership step needs root.
+mod inventory;
 mod preflight;
 use mirsox_agent::{
     ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
@@ -54,6 +55,7 @@ struct Plan {
     deployment: Deployment,
     initial: Vec<Value>,
     nginx: String,
+    manifest: Value,
 }
 
 #[cfg(test)]
@@ -77,6 +79,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
     let mut nginx = format!(include_str!("health.conf"), generation = generation);
     let mut sites = Vec::new();
     let mut initial = Vec::new();
+    let mut bindings = Vec::new();
     for entry in config.sites {
         let origin = config
             .origins
@@ -128,16 +131,14 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         initial.push(validate(entry.initial, &site)?);
         let (geo, identity) = identity_rules(&site, sites.len())?;
         nginx.push_str(&geo);
-        nginx.push_str(&server(
-            &site,
-            origin,
-            &generation,
-            &identity,
-            entry.path_parameters,
-        ));
+        let (config, binding) =
+            server(&site, origin, &generation, &identity, entry.path_parameters);
+        nginx.push_str(&config);
+        bindings.push(binding);
         sites.push(site);
     }
     Ok(Plan {
+        manifest: inventory::manifest(&generation, &nginx, bindings),
         deployment: Deployment { generation, sites },
         initial,
         nginx,
@@ -187,11 +188,17 @@ fn server(
     generation: &str,
     identity: &str,
     path_parameters: bool,
-) -> String {
+) -> (String, Value) {
+    let mut records = Vec::new();
     let mut locations = String::new();
     for route in &site.routes {
         let path = route.path.trim_end_matches('/');
-        let mut add = |pattern: &str| {
+        let mut add = |pattern: &str, class: &str| {
+            records.push(serde_json::json!({
+                "match":pattern, "class":class, "route":route.id,
+                "owner":"gateway", "action":"forward", "websocket_handshake":route.websocket,
+                "checks":["burst","connections","crs","agent"]
+            }));
             locations.push_str(&format!(
                 include_str!("route.conf"),
                 pattern = pattern,
@@ -203,16 +210,17 @@ fn server(
             ));
         };
         if path.is_empty() {
-            add("/");
+            add("/", "fallback");
         } else {
-            add(&format!("= {path}"));
-            add(&format!("^~ {path}/"));
+            add(&format!("= {path}"), "exact");
+            add(&format!("^~ {path}/"), "prefix");
         }
     }
     if !site.routes.iter().any(|r| r.path == "/") {
+        records.push(serde_json::json!({"match":"/","class":"local_reject","owner":"gateway","action":"404"}));
         locations.push_str("    location / { return 404; }\n");
     }
-    format!(
+    let config = format!(
         include_str!("site.conf"),
         service = origin.service,
         port = origin.port,
@@ -227,6 +235,10 @@ fn server(
             "if ($path_parameters) { return 400; }"
         },
         locations = locations
+    );
+    (
+        config,
+        inventory::binding(site, origin, path_parameters, records),
     )
 }
 
@@ -259,6 +271,7 @@ async fn initialize() -> Result<(), ServiceError> {
     let policies = snapshot(tx.client(), &plan.deployment).await?;
     tx.commit().await?;
     mirsox_agent::signed_policy::initialize(&policies)?;
+    publish("/rendered/routes.json", &plan.manifest)?;
     publish("/rendered/sites.json", &plan.deployment)?;
     atomic_write("/rendered/sites.conf", |writer| {
         writer.write_all(plan.nginx.as_bytes())
@@ -270,9 +283,17 @@ fn main() -> Result<(), ServiceError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, file, dir] if cmd == "check" => return preflight::check(file, dir),
+        [cmd, file] if cmd == "inventory" => {
+            let plan = preflight::candidate(&fs::read_to_string(file)?)?;
+            println!("{}", serde_json::to_string_pretty(&plan.manifest)?);
+            return Ok(());
+        }
         [cmd] if cmd == "initialize" => return initialize(),
         [] => {}
-        _ => return Err("Usage: bootstrap check <sites.toml> <certificate directory>".into()),
+        _ => return Err(
+            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml>"
+                .into(),
+        ),
     }
     for (dir, id) in [
         ("/state", 10001),

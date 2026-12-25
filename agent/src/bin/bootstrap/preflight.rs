@@ -14,15 +14,19 @@ fn openssl(args: &[&str]) -> Result<Vec<u8>, ServiceError> {
     Ok(output.stdout)
 }
 
-pub fn check(file: &str, directory: &str) -> Result<(), ServiceError> {
-    let raw = fs::read_to_string(file)?;
-    let config: Config = toml::from_str(&raw)?;
+pub fn candidate(raw: &str) -> Result<super::Plan, ServiceError> {
     let geo = mirsox_agent::geo::Availability {
         country: Path::new("geoip/country.mmdb").is_file(),
         asn: Path::new("geoip/asn.mmdb").is_file(),
         ..Default::default()
     };
-    let plan = compile_with(&raw, geo)?;
+    compile_with(raw, geo)
+}
+
+pub fn check(file: &str, directory: &str) -> Result<(), ServiceError> {
+    let raw = fs::read_to_string(file)?;
+    let config: Config = toml::from_str(&raw)?;
+    let plan = candidate(&raw)?;
     for site in config.sites {
         let origin = &config.origins[&site.origin];
         let cert = format!("{directory}/{}.crt", site.id);

@@ -1,0 +1,16 @@
+[origins.app]
+service = "origin"
+port = 8443
+tls = true
+
+[[sites]]
+id = "shop"
+host = "shop.test"
+origin = "app"
+routes = [{ id = "cart", path = "/cart/" }]
+
+[sites.initial.filters]
+bots = "block"
+
+[sites.initial.quotas]
+cart = { requests = 1, seconds = 10 }

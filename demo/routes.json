@@ -1,0 +1,180 @@
+{
+  "generation": "3f5746e13989983b0761ae4b71d0d6e97e4e451cfddc93970a7f32569f358139",
+  "listeners": [
+    {
+      "action": "reject_handshake_or_421",
+      "bind": "8443",
+      "class": "default_reject",
+      "owner": "gateway"
+    },
+    {
+      "action": "check_generation",
+      "bind": "127.0.0.1:8090",
+      "class": "health",
+      "match": "= /ready",
+      "owner": "agent"
+    },
+    {
+      "action": "404",
+      "bind": "127.0.0.1:8090",
+      "class": "local_reject",
+      "match": "/",
+      "owner": "gateway"
+    }
+  ],
+  "per_site": [
+    {
+      "action": "policy_decision",
+      "class": "internal",
+      "match": "= /_waf_check",
+      "owner": "agent"
+    },
+    {
+      "action": "verify_ticket",
+      "checks": [
+        "post",
+        "burst",
+        "1k_limit"
+      ],
+      "class": "verification",
+      "match": "= /_waf_verify",
+      "owner": "agent"
+    },
+    {
+      "action": "refuse_or_challenge",
+      "class": "error",
+      "match": "@refused",
+      "owner": "gateway"
+    },
+    {
+      "action": "503",
+      "class": "error",
+      "match": "@unavailable",
+      "owner": "gateway"
+    }
+  ],
+  "schema": 1,
+  "sites": [
+    {
+      "checks": [
+        "sni",
+        "host",
+        "path"
+      ],
+      "client_identity": "peer",
+      "host": "shop.test",
+      "locations": [
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "exact",
+          "match": "= /login",
+          "owner": "gateway",
+          "route": "login",
+          "websocket_handshake": false
+        },
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "prefix",
+          "match": "^~ /login/",
+          "owner": "gateway",
+          "route": "login",
+          "websocket_handshake": false
+        },
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "fallback",
+          "match": "/",
+          "owner": "gateway",
+          "route": "pages",
+          "websocket_handshake": false
+        }
+      ],
+      "origin": {
+        "port": 8000,
+        "service": "catalog",
+        "tls": false
+      },
+      "path_parameters": false,
+      "site": "shop"
+    },
+    {
+      "checks": [
+        "sni",
+        "host",
+        "path"
+      ],
+      "client_identity": "peer",
+      "host": "community.test",
+      "locations": [
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "exact",
+          "match": "= /chat",
+          "owner": "gateway",
+          "route": "chat",
+          "websocket_handshake": true
+        },
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "prefix",
+          "match": "^~ /chat/",
+          "owner": "gateway",
+          "route": "chat",
+          "websocket_handshake": true
+        },
+        {
+          "action": "forward",
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "fallback",
+          "match": "/",
+          "owner": "gateway",
+          "route": "pages",
+          "websocket_handshake": false
+        }
+      ],
+      "origin": {
+        "port": 8000,
+        "service": "forum",
+        "tls": false
+      },
+      "path_parameters": false,
+      "site": "community"
+    }
+  ],
+  "sites_conf_sha256": "cd9be77a014b4ef6b0089ad0df8962ecb35a05ca263de404171232141af05ccc"
+}

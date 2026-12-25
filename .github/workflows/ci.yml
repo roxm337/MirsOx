@@ -36,6 +36,13 @@ jobs:
       - name: Rust unit tests
         working-directory: agent
         run: cargo test --locked
+      - name: Compare ingress inventories with reviewed fixtures
+        run: |
+          cargo build --locked --manifest-path agent/Cargo.toml --bin bootstrap
+          agent/target/debug/bootstrap inventory demo/sites.toml > "$RUNNER_TEMP/routes.json"
+          diff -u demo/routes.json "$RUNNER_TEMP/routes.json"
+          agent/target/debug/bootstrap inventory demo/fixtures/restricted.toml > "$RUNNER_TEMP/restricted.json"
+          diff -u demo/fixtures/restricted.json "$RUNNER_TEMP/restricted.json"
       - name: Python lint
         run: uvx ruff@0.17.8 check demo
       - name: Console syntax
