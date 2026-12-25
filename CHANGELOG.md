@@ -4,6 +4,10 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Changed
+
+- New MirsOx logo in the console and README, with source files in `brand/`.
+
 ## [0.1.1] - 2026-12-25
 
 ### Changed
