@@ -2,6 +2,9 @@
 name = "mirsox-agent"
 description = "Rust services for the MirsOx web application firewall"
 version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/roxm337/MirsOx"
+publish = false
 edition = "2024"
 rust-version = "1.91"
 

@@ -10,6 +10,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="MirsOx" \
+      org.opencontainers.image.source="https://github.com/roxm337/MirsOx" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="Self-hosted web application firewall with Rust enforcement and operations services"
 COPY --from=builder /bin-out/ /usr/local/bin/
 USER 101:101

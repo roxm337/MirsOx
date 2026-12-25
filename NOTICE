@@ -1,0 +1,18 @@
+MirsOx
+Copyright 2026 roxm337
+
+This product is licensed under the Apache License, Version 2.0.
+
+Bundled data
+
+- The world map in control/static/world.json is derived from Natural Earth
+  (https://www.naturalearthdata.com/), which is in the public domain.
+
+Downloaded at build time or run time, and not included in this repository
+
+- The gateway runs the OWASP CRS container image (https://coreruleset.org/),
+  licensed under the Apache License, Version 2.0.
+- The optional country and ASN databases are IP Geolocation by DB-IP
+  (https://db-ip.com/), licensed under CC BY 4.0.
+- IP reputation and crawler lists come from the publishers named in
+  agent/sources.json. Each publisher sets its own terms of use.
