@@ -4,9 +4,12 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
 ### Changed
 
 - The gateway image now uses nginx 1.30.9.
+- The Rust services are now built with Rust 1.100.
 
 ### Security
 
@@ -28,5 +31,6 @@ First public release.
 - **Reliability:** an on-disk event buffer for database outages, limits on concurrent work, Prometheus metrics, and backup and restore.
 - **Checks:** unit tests and six integration suites that run on disposable stacks.
 
-[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/roxm337/MirsOx/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/roxm337/MirsOx/releases/tag/v0.1.0
