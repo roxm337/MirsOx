@@ -6,11 +6,17 @@ updates:
     commit-message: {prefix: "chore(deps)"}
     groups:
       cargo:
-        update-types: [minor, patch]
+        patterns: ["*"]
+    ignore:
+      # Breaking upgrades need code changes, so they are made by hand. Security updates still arrive.
+      - {dependency-name: "*", update-types: ["version-update:semver-major"]}
   - package-ecosystem: uv
     directory: /
     schedule: {interval: weekly}
     commit-message: {prefix: "chore(deps)"}
+    ignore:
+      # Breaking upgrades need code changes, so they are made by hand. Security updates still arrive.
+      - {dependency-name: "*", update-types: ["version-update:semver-major"]}
   - package-ecosystem: docker
     directories: [/agent, /demo/allocator, /demo/profiling]
     schedule: {interval: weekly}
