@@ -135,7 +135,7 @@ services:
       retries: 20
 
   gateway:
-    image: owasp/modsecurity-crs:4.25.2-nginx-202612090212-lts
+    image: owasp/modsecurity-crs:4.25-nginx-202612200312-lts
     depends_on:
       agent: {condition: service_healthy}
       catalog: {condition: service_started}
