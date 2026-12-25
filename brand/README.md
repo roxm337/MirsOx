@@ -8,6 +8,7 @@ Use **MirsOx** in text. The capital M and O mark the two parts of the name. The 
 | --- | --- | --- |
 | White or pale background | [Midnight wordmark](mirsox-light.svg) | [2048 × 640](mirsox-light.png) |
 | Dark background | [White wordmark](mirsox-dark.svg) | [2048 × 640](mirsox-dark.png) |
+| Any background, such as a README | [Banner](mirsox-banner.svg) | |
 | Black ink | [Monochrome](mirsox-mono.svg) | [2048 × 640](mirsox-mono.png) |
 | White ink | [Reverse](mirsox-reverse.svg) | [2048 × 640](mirsox-reverse.png) |
 | App icon or avatar | [Symbol](mirsox-symbol.svg) | [1024 × 1024](mirsox-symbol.png) |

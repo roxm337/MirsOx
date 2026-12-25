@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" fill="#FFFFFF" role="img" aria-label="MirsOx">
+  <title>MirsOx</title>
+  <rect width="1200" height="400" rx="40" fill="#07112F"/>
+  <g transform="translate(93 43)">
+    <g transform="translate(12 30) scale(2.42)">
+      <path fill="#4B63E6" fill-rule="evenodd" d="M4 16 21 8 50 35 79 8 96 16V46C96 72 74 91 50 104 26 91 4 72 4 46ZM24 38V46C24 60 35 72 50 81 65 72 76 60 76 46V38L50 62Z"/>
+      <path fill="#00BBD4" d="M50 1 63 13 50 25 37 13Z"/>
+    </g>
+    <g>
+      <path d="M298 233V80h33l51 78 52-78h33v153h-34v-95l-49 73h-4l-48-73v95z"/>
+      <path d="M488 118h33v115h-33z"/><circle cx="504.5" cy="93" r="18.5"/>
+      <path d="M542 233V118h32v17q12-22 38-18v33q-35-7-37 27v56z"/>
+      <path d="M715 135l-19 19q-12-12-27-12c-9 0-14 4-14 9 0 16 61 4 61 48 0 23-19 37-47 37q-33 0-51-22l20-20q13 15 31 15c10 0 15-3 15-9 0-17-61-5-61-48 0-21 18-36 46-36q28 0 46 19Z"/>
+      <path fill-rule="evenodd" d="M806 75a81 81 0 1 0 0 162 81 81 0 1 0 0-162m0 32a47 49 0 1 1 0 98 47 49 0 1 1 0-98"/>
+      <path d="M887 118h38l23 33 22-33h38l-41 56 42 59h-39l-24-35-24 35h-38l43-59z"/>
+    </g>
+  </g>
+</svg>
