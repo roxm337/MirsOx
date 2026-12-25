@@ -1,0 +1,8 @@
+# Compose builds from ./agent. Keep local credentials out of root build contexts.
+*
+!agent/
+!agent/Cargo.toml
+!agent/Cargo.lock
+!agent/sources.json
+!agent/src/
+!agent/src/**

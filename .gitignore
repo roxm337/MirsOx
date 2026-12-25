@@ -1,0 +1,61 @@
+# Secrets, keys and backups
+.runtime/
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.der
+*.jks
+*.dump
+*.sql.gz
+*.bundle
+*.kdbx
+*.sqlite
+*.sqlite3
+*.rdb
+*.aof
+*.acl
+secrets/
+backups/
+.netrc
+.npmrc
+.pypirc
+.envrc
+
+# Generated credentials also stay private if copied out of .runtime
+admin_token
+viewer_token
+client_key
+db_password
+db_control
+db_collector
+policy_signing
+redis_agent
+redis_control
+redis_limits
+redis_metrics
+
+# Internal documents: plans, benchmarks, audits and design notes
+docs/
+.archify/
+ARCHITECTURE.md
+REPORT.md
+FINDINGS-DETAIL.md
+NEEDS-VALIDATION.md
+
+# Build output and caches
+agent/target/
+.venv/
+__pycache__/
+.ruff_cache/
+.DS_Store
+.idea/
+.vscode/
+*.code-workspace
+
+# Local data
+geoip/*.mmdb
+*.log
