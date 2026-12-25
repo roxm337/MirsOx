@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="control/static/icon.svg" width="84" alt="">
-
-# MirsOx
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/mirsox-dark.svg">
+  <img src="brand/mirsox-light.svg" width="340" alt="MirsOx">
+</picture>
+</h1>
 
 **A self-hosted web application firewall with a Rust policy engine and a live operations console.**
 
