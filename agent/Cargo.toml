@@ -32,7 +32,7 @@ httpdate = "1"
 chrono = {version="0.4", default-features=false, features=["std"]}
 tempfile = "3"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
-maxminddb = "0.26"
+maxminddb = "0.27"
 argon2 = "0.5.3"
 totp-rs = "5"
 rpassword = "7"
