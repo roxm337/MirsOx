@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+if [ "$1" = "-g" ]; then
+    export LD_PRELOAD=libprofiler.so.0
+    export TCMALLOC_STACKTRACE_METHOD=generic_fp
+    export CPUPROFILE=/samples/gateway.prof
+    export CPUPROFILE_FREQUENCY=250
+    exec /usr/sbin/nginx -g 'daemon off; master_process off;'
+fi
+exec /usr/sbin/nginx "$@"

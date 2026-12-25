@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ "${1:-}" = "-g" ]; then
+    export LD_PRELOAD=libtcmalloc_minimal.so.4
+fi
+exec /usr/sbin/nginx "$@"

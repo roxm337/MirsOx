@@ -1,0 +1,40 @@
+[origins.catalog]
+service = "catalog"
+port = 8000
+tls = false
+
+[origins.forum]
+service = "forum"
+port = 8000
+tls = false
+
+[[sites]]
+id = "shop"
+host = "shop.test"
+origin = "catalog"
+routes = [
+  { id = "login", path = "/login" },
+  { id = "pages", path = "/" },
+]
+[sites.initial.filters]
+bots = "block"
+proxy = "block"
+vpn = "block"
+tor = "block"
+[sites.initial.quotas]
+login = { requests = 3, seconds = 30 }
+pages = { requests = 100, seconds = 60 }
+
+[[sites]]
+id = "community"
+host = "community.test"
+origin = "forum"
+routes = [
+  { id = "chat", path = "/chat", websocket = true },
+  { id = "pages", path = "/" },
+]
+[sites.initial.filters]
+bots = "observe"
+[sites.initial.quotas]
+chat = { requests = 10, seconds = 60 }
+pages = { requests = 100, seconds = 60 }
