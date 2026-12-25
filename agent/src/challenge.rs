@@ -45,10 +45,10 @@ impl Binding {
         if data.len() > 53
             || signature.len() != 64
             || !signature.is_ascii()
-            || !data
+            || data
                 .split_once('.')
                 .and_then(|(expiry, _)| expiry.parse::<u64>().ok())
-                .is_some_and(|expiry| expiry > now)
+                .is_none_or(|expiry| expiry <= now)
         {
             return false;
         }
