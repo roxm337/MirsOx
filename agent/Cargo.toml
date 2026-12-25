@@ -19,7 +19,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 ipnet = { version = "2", features = ["serde"] }
 redis = { version = "0.32", default-features = false, features = ["tokio-comp","connection-manager","script"] }
 tokio-postgres = {version="0.7",features=["with-serde_json-1"]}
-deadpool-postgres = "0.14"
+deadpool-postgres = "0.15"
 ring = "0.17"
 hmac = "0.12"
 sha2 = "0.10"

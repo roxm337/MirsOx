@@ -345,9 +345,9 @@ dependencies = [
 
 [[package]]
 name = "deadpool-postgres"
-version = "0.14.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65a536565624b97fc19f758cd01b15d12908d3344425066efc8162236fbd3749"
+checksum = "73ae0d1a6b3abf2e959a982672706e462c200844d26372a4120d4c7585d41342"
 dependencies = [
  "async-trait",
  "deadpool",
@@ -940,6 +940,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirsox-agent"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "chrono",
+ "deadpool-postgres",
+ "flate2",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
+ "httpdate",
+ "ipnet",
+ "maxminddb",
+ "percent-encoding",
+ "redis",
+ "regex",
+ "reqwest",
+ "ring",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "toml",
+ "totp-rs",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1404,7 +1437,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2034,39 +2067,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "mirsox-agent"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "axum",
- "chrono",
- "deadpool-postgres",
- "flate2",
- "futures-util",
- "getrandom 0.3.4",
- "hmac 0.12.1",
- "httpdate",
- "ipnet",
- "maxminddb",
- "percent-encoding",
- "redis",
- "regex",
- "reqwest",
- "ring",
- "rpassword",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-postgres",
- "toml",
- "totp-rs",
-]
 
 [[package]]
 name = "want"
