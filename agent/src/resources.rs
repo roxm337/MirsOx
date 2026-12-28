@@ -232,6 +232,9 @@ pub struct Coverage {
     clean: u64,
     noticed: u64,
     last: u64,
+    // Not saved, so that a restarted collector knows that it was away.
+    #[serde(skip)]
+    present: bool,
 }
 
 // Longer than any normal pause between probes, including a gateway restart.
@@ -247,7 +250,8 @@ impl Coverage {
     pub fn probe(&mut self, epoch: u64, count: u64, now: u64) -> Option<Gap> {
         let mut gap = None;
         if epoch != self.epoch || count < self.counted {
-            if self.last > 0 && now.saturating_sub(self.last) > SILENCE {
+            // While this process was here, a silent gateway means that there were no requests.
+            if self.last > 0 && !self.present && now.saturating_sub(self.last) > SILENCE {
                 gap = Some(Gap {
                     from: self.last,
                     to: now,
@@ -265,6 +269,7 @@ impl Coverage {
         self.counted = count;
         self.seen_at_probe = self.seen;
         self.last = now;
+        self.present = true;
         let behind = count.saturating_sub(self.seen);
         // A record can still be on its way. Only a shortfall that lasts is a loss.
         let confirmed = behind.min(self.behind);
@@ -349,9 +354,13 @@ mod coverage_tests {
         assert_eq!(c.probe(8, 23, 200), None);
         let gap = c.probe(8, 23, 205).unwrap();
         assert_eq!((gap.from, gap.to, gap.events), (117, 200, 20));
+        // Only the gateway was away, so there was nothing to miss.
+        assert_eq!(c.probe(9, 0, 300), None);
         // Both were away. The old counter is gone, so only the period is known.
-        let gap = c.probe(9, 0, 300).unwrap();
-        assert_eq!((gap.from, gap.to, gap.events), (205, 300, 0));
+        let saved = serde_json::to_vec(&c).unwrap();
+        let mut c: Coverage = serde_json::from_slice(&saved).unwrap();
+        let gap = c.probe(10, 0, 400).unwrap();
+        assert_eq!((gap.from, gap.to, gap.events), (300, 400, 0));
         assert_eq!(gap.cause, Cause::Unverified);
     }
 }

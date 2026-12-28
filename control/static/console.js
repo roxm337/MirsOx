@@ -543,8 +543,9 @@ const period = (gap) =>
 function gapNotice(gaps) {
   if (!gaps?.length) return "";
   const shown = gaps.slice(-2).map((g) => period(g) + " (" + causes[g.cause].toLowerCase() + ")");
+  const certain = gaps.some((g) => g.cause !== "unverified");
   return (
-    "Some requests in this period were not recorded: " +
+    `Some requests in this period ${certain ? "were not" : "may not have been"} recorded: ` +
     shown.join(", ") +
     (gaps.length > 2 ? " and " + (gaps.length - 2) + " earlier" : "") +
     "."
