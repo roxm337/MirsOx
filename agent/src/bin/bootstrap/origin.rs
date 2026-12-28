@@ -31,10 +31,11 @@ fn enabled() -> bool {
 // The gateway itself, its network link, cloud metadata services and addresses that
 // cannot name one server.
 fn forbidden(ip: IpAddr) -> bool {
-    const METADATA: [IpAddr; 3] = [
+    const METADATA: [IpAddr; 4] = [
         IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
         IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
         IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+        IpAddr::V6(Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
     ];
     ip != ip.to_canonical()
         || ip.is_loopback()
@@ -177,6 +178,7 @@ mod tests {
             "::1",
             "fe80::1",
             "fd00:ec2::254",
+            "fd20:ce::254",
             "ff02::1",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.5",
