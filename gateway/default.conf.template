@@ -13,6 +13,14 @@ map $request_method $known_method {
     default OTHER;
     "~^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$" $request_method;
 }
+# Fallbacks for a gateway that restarts between updating the files and redeploying. The
+# rendered site configuration replaces the first, engine.envsh fills in the second.
+map "" $waf_generation {
+    default "";
+}
+map "" $waf_engine {
+    default "";
+}
 # Separate private socket. Never send request targets, headers, or payloads.
 log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$known_method","route":"$route_id","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec,"revision":"$policy_revision","generation":"$waf_generation","engine":"${WAF_ENGINE}"}';
 log_format verification escape=json '{"site":"$server_name","id":"$request_id"}';

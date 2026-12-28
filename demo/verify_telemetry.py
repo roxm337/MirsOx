@@ -128,11 +128,19 @@ def attribution():
     assert refused["revision"] is None
     [stopped, *_] = events("reason=response")
     assert stopped["revision"] == state["revision"]
+    # Compare with what the running gateway reports about itself.
+    started = raw("logs", "--no-log-prefix", "gateway")
+    [modsecurity] = set(re.findall(r"libmodsecurity3 version ([\d.]+)", started))
+    nginx = raw("exec", "-T", "gateway", "sh", "-c", "nginx -v 2>&1")
+    rules = "/etc/modsecurity.d/owasp-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf"
+    text = raw("exec", "-T", "gateway", "cat", rules)
+    [crs] = set(re.findall(r"ver:'OWASP_CRS/([\d.]+)'", text))
+    engine = (
+        f"nginx {nginx.strip().split('/')[1]}, ModSecurity {modsecurity}, CRS {crs}"
+    )
     for event in (new, old, refused, stopped):
         assert event["generation"] == config[:16]
-        assert re.fullmatch(
-            r"nginx [\d.]+, ModSecurity [\d.]+, CRS [\d.]+", event["engine"]
-        ), event["engine"]
+        assert event["engine"] == engine, (event["engine"], engine)
     sql(
         "INSERT INTO traffic(site,request_id,at,client,method,route,status,action,reason,ms)"
         " VALUES('shop','before-upgrade',now(),'x','GET','pages',200,'observed','bots',1)"
