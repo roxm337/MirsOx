@@ -13,7 +13,7 @@ Send `Authorization: Bearer <token>` with every request except `/v1/login`. Four
 | Shared viewer token | Viewer routes on every site, while shared tokens are on |
 | [Metrics credential](operations.md#prometheus) | GET /metrics and nothing else |
 
-A missing, unknown or expired token gets a 401. A valid token without the required role gets a 403. The listener answers 400 for any hostname not listed in [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer).
+A missing, unknown or expired token gets a 401. Every route except /metrics treats the metrics credential as unknown. A valid token without the required role gets a 403. The listener answers 400 for any hostname not listed in [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer).
 
 ## Installation routes
 
