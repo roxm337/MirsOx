@@ -1,7 +1,7 @@
 //! Disposable, isolated demo sites. Neither has access to MirsOx configuration.
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::ws::{Message, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
@@ -10,7 +10,8 @@ use axum::{
 use serde_json::json;
 use std::{convert::Infallible, time::Duration};
 
-async fn catalog(uri: Uri, request: HeaderMap) -> Response {
+// Read each body to the end. Answering early can break a large upload.
+async fn catalog(uri: Uri, request: HeaderMap, _body: Bytes) -> Response {
     if uri.path() == "/old-page" {
         return (StatusCode::FOUND, [(header::LOCATION, "/new-page")]).into_response();
     }
