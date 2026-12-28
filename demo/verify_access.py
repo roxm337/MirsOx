@@ -142,6 +142,22 @@ def refused(*args, password="long enough password"):
     return result.stderr
 
 
+def startup_error(*options):
+    """Start one more control service with a bad setting. It must stop with an error."""
+    result = subprocess.run(
+        ["docker", "compose", *COMPOSE_FILES, "-p", PROJECT]
+        + ["run", "--rm", "--no-deps", "-T", *options, "control"],
+        cwd=ROOT,
+        env=ENV,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0, options
+    return result.stdout + result.stderr
+
+
 def replace(file, text):
     """Swap the file for a new one, the way the guide does."""
     temp = file.with_name("next")
@@ -173,6 +189,15 @@ def check_metrics(console, folder):
         assert console.send(path, old)[0] == 401, path
     assert console("access", shared["admin"]) == []
     console("access", shared["viewer"], expected=403)
+    for bad, reason in [
+        (shared["viewer"], "Management tokens must differ"),
+        (f"{old} {shared['admin']}", "Management tokens must differ"),
+        (old[:31], "Invalid metrics token"),
+    ]:
+        replace(secret, bad)
+        error = startup_error()
+        assert reason in error and bad not in error, reason
+    replace(secret, old + "\n")
     ENV["WAF_SHARED_TOKENS"] = "0"
     for name in shared:
         (folder / f".runtime/{name}_token").unlink()
@@ -432,14 +457,8 @@ def check_hosts(console, owner):
         assert status(host, "v1/sites", owner["token"]) == 400, host
     assert status("localhost:18090") == status("127.0.0.1") == 200
     for bad in ("*.example.internal", "https://waf.test", "waf.test:8443"):
-        try:
-            compose(
-                *["run", "--rm", "--no-deps", "-T", "-e", "WAF_CONSOLE_HOSTS=" + bad],
-                "control",
-            )
-            raise AssertionError("Invalid host accepted: " + bad)
-        except subprocess.CalledProcessError as error:
-            assert "WAF_CONSOLE_HOSTS takes" in error.output, error.output
+        error = startup_error("-e", "WAF_CONSOLE_HOSTS=" + bad)
+        assert "WAF_CONSOLE_HOSTS takes" in error, error
 
     console.recreate(WAF_CONSOLE_HOSTS=name + ", control")
     for host in ("localhost", name, name + ":8443", "control:8000"):
