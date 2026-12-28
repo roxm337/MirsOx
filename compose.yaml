@@ -96,6 +96,8 @@ services:
       - state:/state
       - policy_trust:/policy-trust
       - ./control/static:/assets:ro
+      # A folder, so that a replaced token takes effect without a restart.
+      - ./.runtime/metrics:/run/metrics:ro
       - event_buffer:/buffer:ro
       - geo_cache:/geo-cache
       - intel:/run/intel:ro

@@ -39,9 +39,7 @@ struct Services {
     enforcement: Pool,
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
-    shared: bool,
-    admin: String,
-    viewer: String,
+    shared: Option<accounts::Shared>,
     feeds: feeds::Status,
     intel: reqwest::Client,
     report_hook: Option<monitoring::Hook>,
@@ -219,7 +217,7 @@ fn routes(app: App) -> Router {
         .route("/assets/{file}", get(asset))
         .route(
             "/v1/login",
-            get(|State(app): State<App>| async move { Json(json!({"shared":app.0.shared})) })
+            get(|State(app): State<App>| async move { Json(json!({"shared":app.0.shared.is_some()})) })
                 .post(accounts::login)
                 .layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
@@ -269,19 +267,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("account") {
         return accounts::cli().await;
     }
-    let token = |name: &str| -> io::Result<String> {
-        let raw = fs::read_to_string(format!("/run/secrets/{name}_token"))?;
-        let value = raw.trim();
-        if value.len() < 32 || !value.is_ascii() {
-            return Err(io::Error::other("Invalid management token"));
-        }
-        Ok(format!("Bearer {value}"))
-    };
-    let admin = token("admin")?;
-    let viewer = token("viewer")?;
-    if admin == viewer {
-        return Err("Management tokens must differ".into());
-    }
+    let shared = std::env::var("WAF_SHARED_TOKENS")
+        .map_or(true, |v| v == "1")
+        .then(accounts::Shared::load)
+        .transpose()?;
+    accounts::check_metrics_token(shared.as_ref())?;
     let config = deployment()?;
     let connect = |config, size| {
         Pool::builder(Manager::new(config, NoTls))
@@ -316,9 +306,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         enforcement,
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
-        shared: std::env::var("WAF_SHARED_TOKENS").map_or(true, |v| v == "1"),
-        admin,
-        viewer,
+        shared,
         feeds: feeds::start()?,
         publication: Mutex::new(()),
         republish: Notify::new(),

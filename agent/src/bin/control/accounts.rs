@@ -205,6 +205,63 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
     Ok(Json(json!({"token":token})))
 }
 
+// Installation-wide tokens. They are not read at all once shared access is off.
+pub struct Shared {
+    admin: String,
+    viewer: String,
+}
+impl Shared {
+    pub fn load() -> io::Result<Self> {
+        let token = |name: &str| -> io::Result<String> {
+            let raw = fs::read_to_string(format!("/run/secrets/{name}_token"))?;
+            let value = raw.trim();
+            if value.len() < 32 || !value.is_ascii() {
+                return Err(io::Error::other("Invalid management token"));
+            }
+            Ok(value.to_owned())
+        };
+        let (admin, viewer) = (token("admin")?, token("viewer")?);
+        if admin == viewer {
+            return Err(io::Error::other("Management tokens must differ"));
+        }
+        Ok(Self { admin, viewer })
+    }
+}
+
+const METRICS_TOKEN: &str = "/run/metrics/token";
+// One token, or two while a scraper moves from the old one to the new one.
+fn metrics_tokens(raw: &str) -> Option<Vec<&str>> {
+    let tokens: Vec<_> = raw.split_whitespace().collect();
+    let valid = tokens.len() <= 2 && tokens.iter().all(|t| t.len() >= 32 && t.is_ascii());
+    valid.then_some(tokens)
+}
+pub fn check_metrics_token(shared: Option<&Shared>) -> io::Result<()> {
+    let raw = match fs::read_to_string(METRICS_TOKEN) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(|e| io::Error::other(format!("Unreadable metrics token: {e}")))?,
+    };
+    let tokens = metrics_tokens(&raw).ok_or_else(|| io::Error::other("Invalid metrics token"))?;
+    if shared.is_some_and(|s| tokens.iter().any(|t| *t == s.admin || *t == s.viewer)) {
+        return Err(io::Error::other("Management tokens must differ"));
+    }
+    Ok(())
+}
+// Read on every scrape, so replacing or deleting the file takes effect at once.
+async fn scraper(supplied: &[u8]) -> bool {
+    let mut raw = tokio::fs::read_to_string(METRICS_TOKEN).await;
+    if raw.is_err() {
+        // Docker Desktop can fail a read for a few milliseconds during a replacement.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        raw = tokio::fs::read_to_string(METRICS_TOKEN).await;
+    }
+    metrics_tokens(&raw.unwrap_or_default())
+        .unwrap_or_default()
+        .iter()
+        .fold(false, |found, t| {
+            found | bool::from(supplied.ct_eq(t.as_bytes()))
+        })
+}
+
 #[derive(Clone, Default)]
 pub struct Identity {
     pub name: Option<String>,
@@ -233,13 +290,23 @@ impl Identity {
 }
 
 pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity, bool)> {
-    let admin = supplied.ct_eq(app.0.admin.as_bytes());
-    let viewer = supplied.ct_eq(app.0.viewer.as_bytes());
-    if app.0.shared && bool::from(admin | viewer) {
-        return Ok((Identity::default(), bool::from(admin)));
+    let supplied = supplied.strip_prefix(b"Bearer ").ok_or(DENIED)?;
+    if let Some(shared) = &app.0.shared {
+        let admin = supplied.ct_eq(shared.admin.as_bytes());
+        let viewer = supplied.ct_eq(shared.viewer.as_bytes());
+        if bool::from(admin | viewer) {
+            return Ok((Identity::default(), bool::from(admin)));
+        }
     }
-    let token = supplied
-        .strip_prefix(b"Bearer ")
+    // This credential has no site, session or console access.
+    if path == "/metrics" && scraper(supplied).await {
+        let user = Identity {
+            name: Some("metrics".into()),
+            ..Default::default()
+        };
+        return Ok((user, false));
+    }
+    let token = Some(supplied)
         .filter(|t| t.len() == 69 && t.starts_with(b"acct-"))
         .ok_or(DENIED)?;
     let digest = Sha256::digest(token).to_vec();
@@ -306,4 +373,27 @@ pub async fn logout(
             .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn metrics_file_holds_at_most_two_long_tokens() {
+        let (old, new) = ("a".repeat(32), "b".repeat(64));
+        assert_eq!(metrics_tokens(&format!("{old}\n")).unwrap(), [&old]);
+        assert_eq!(
+            metrics_tokens(&format!("{old}\n{new}\n")).unwrap(),
+            [&old, &new]
+        );
+        assert!(metrics_tokens("").unwrap().is_empty());
+        for bad in [
+            "short".to_owned(),
+            format!("{old} short"),
+            format!("{old} {new} {old}"),
+            "é".repeat(32),
+        ] {
+            assert!(metrics_tokens(&bad).is_none(), "{bad}");
+        }
+    }
 }
