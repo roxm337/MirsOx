@@ -1,5 +1,6 @@
 //! Private Unix datagrams in, bounded batches of redacted records out.
 mod crs;
+mod severe;
 mod spool;
 use hmac::{Hmac, Mac};
 use mirsox_agent::{Site, database, deployment};
@@ -416,6 +417,7 @@ impl Batch {
 fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<()> {
     let receipts = std::env::var("MIRSOX_DEMO_RECEIPTS").as_deref() == Ok("1");
     let mut pending = crs::Pending::new();
+    let mut severe = severe::Severe::default();
     let mut buf = [0; 4097];
     loop {
         let size = socket.recv(&mut buf)?;
@@ -432,7 +434,9 @@ fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<
             if receipts {
                 crs::demo_marker(message);
             }
-            pending.record(message);
+            if !severe.record(message) {
+                pending.record(message);
+            }
             continue;
         }
         if !prefix.ends_with(" edge") && !prefix.ends_with(" probe") {

@@ -3,6 +3,7 @@ use axum::{
     Json, Router,
     extract::ws::{Message, WebSocketUpgrade},
     http::HeaderMap,
+    response::Html,
     routing::get,
 };
 use serde_json::json;
@@ -15,10 +16,22 @@ async fn catalog(request: HeaderMap) -> (HeaderMap, &'static str) {
     (response, "Catalog\n")
 }
 
+// A page that CRS response inspection stops. The long version starts to reach the
+// visitor before the rules run.
+fn listing(padding: usize) -> Html<String> {
+    Html(format!(
+        "<html><head><title>Index of /</title></head><body><h1>Index of /</h1>{}</body></html>",
+        "<p>entry</p>\n".repeat(padding)
+    ))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
     let app = match std::env::args().nth(1).as_deref() {
-        Some("catalog") => Router::new().fallback(get(catalog).post(catalog)),
+        Some("catalog") => Router::new()
+            .route("/listing", get(|| async { listing(0) }))
+            .route("/listing/long", get(|| async { listing(20_000) }))
+            .fallback(get(catalog).post(catalog)),
         Some("forum") => Router::new()
             .route("/", get(|| async { Json(json!({"origin":"forum"})) }))
             .route(

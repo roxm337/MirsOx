@@ -116,7 +116,16 @@ def run():
     assert visit(host="community.test", ua="ExampleBot")[0] == 200
     assert visit(body='{"input":"ordinary text"}')[0] == 200
     assert visit(body='{"input":"<script>alert(1)</script>"}')[0] == 403
-    assert "private-test-marker" not in compose("logs", "gateway")
+    # A response that CRS stops makes nginx log a serious error for that request.
+    try:
+        visit("/listing?probe=private-test-marker")
+        raise AssertionError("CRS was expected to stop this response")
+    except http.client.HTTPException:
+        pass
+    eventually(lambda: "Gateway alert" in compose("logs", "collector"))
+    logs = compose("logs", "--no-log-prefix")
+    assert "private-test-marker" not in logs
+    assert not re.search(rf"(?<![\d.]){re.escape(peer)}(?![\d.])", logs)
     for origin in ("forum", "catalog", "cache", "limits", "db", "agent"):
         service = json.loads(compose("ps", "--format", "json", origin))
         assert not any(p.get("PublishedPort") for p in service.get("Publishers") or [])
