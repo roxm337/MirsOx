@@ -150,6 +150,14 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         site.paths
             .check(site.routes.iter().map(|route| route.path.as_str()))
             .map_err(|error| format!("Site {}: {error}", site.id))?;
+        if entry.path_parameters && !site.paths.is_default() {
+            return Err(format!(
+                "Site {}: paths and path_parameters cannot be combined, because `;` would \
+                 hide the path that a route or rule needs to see",
+                site.id
+            )
+            .into());
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -501,6 +509,13 @@ shop={requests=1,seconds=10}
         let routes = r#"[{id="shop",path="/cart"},{id="cart",path="/Cart"}]"#;
         assert!(site("{ignore_case=false}", routes).is_ok());
         assert!(site("{ignore_case=true}", routes).is_err());
+        assert!(
+            site(
+                "{ignore_case=true}\npath_parameters=true",
+                "[{id=\"shop\",path=\"/\"},{id=\"cart\",path=\"/cart\"}]"
+            )
+            .is_err()
+        );
         assert!(!compile(FIXTURE).unwrap().nginx.contains("X-Waf-Paths"));
     }
     #[test]

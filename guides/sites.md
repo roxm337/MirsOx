@@ -14,7 +14,7 @@ Run this read-only preflight from the repository root before applying a staged s
 cargo run --locked --manifest-path agent/Cargo.toml --bin bootstrap -- check demo/sites.toml .runtime/certs
 ```
 
-It lists domain, origin, transport, route count, certificate expiry and configuration generation. It validates the site contract and initial policies, checks hostnames and public key matches, and requires at least one day of certificate life. The check treats the leaf certificate as locally trusted. Verify the public trust chain, origin connectivity and existing stored policies separately.
+It lists domain, origin, transport, route count, certificate expiry and configuration generation. It validates the site contract and initial policies, checks hostnames and public key matches, and requires at least one day of certificate life. It also reads the authority file of an origin that has one. The check treats the leaf certificate as locally trusted. Verify the public trust chain, origin connectivity and existing stored policies separately.
 
 Use [demo/sites.toml](../demo/sites.toml) as the deployment contract. Add an approved [origin](#origins). Then add the site with stable IDs, a unique lowercase hostname, one quota per route and matching `.runtime/certs/<id>.crt` and `.key`. Only the operator can edit these bindings.
 
@@ -122,7 +122,7 @@ To check, open `/Login` and `/index.php/login` on the origin. If you see the log
 paths = { ignore_case = true, aliases = { "/index.php" = "/" } }
 ```
 
-An alias means that everything below the first path is the same page as below the second. Up to eight aliases are possible. Write routes and rules for the plain path, such as `/login`. The origin still receives the path as the visitor sent it.
+An alias means that everything below the first path is the same page as below the second. Up to eight aliases are possible. Write routes and rules for the plain path, such as `/login`. `paths` cannot be combined with `path_parameters`. The origin still receives the path as the visitor sent it.
 
 With these settings, the gateway answers 400 if it cannot tell which page the origin would serve. That covers a path with an alias inside an alias, and, with `ignore_case`, paths that are not valid UTF-8, segments that end with a dot or a space, and the few letters that some servers fold to ASCII, such as `ſ`.
 
@@ -132,7 +132,7 @@ MirsOx compares paths only. It cannot see a page chosen by a query parameter, su
 
 The gateway accepts request bodies up to 1 MiB. Set `body_limit` on a site or on single routes, from `1KiB` to `16MiB`. A route setting wins over the site setting. The same number limits what the rule engine inspects, so no body reaches an origin without inspection. A larger body receives 413.
 
-Raise the limit only on routes that need it. One worker process inspects a body at a time and holds it in memory. In a local test, 1 MiB of JSON or form text took 0.3 to 0.8 seconds of CPU time and files in a multipart form took 0.03 seconds per MiB. Other visitors of the same worker wait during that time. For larger files, let the browser send them directly to object storage.
+Raise the limit only on routes that need it. A worker process inspects one body at a time, and other visitors of the same worker wait until it is done. In a local test, 1 MiB of JSON took 0.3 to 0.8 seconds and 16 MiB took 5 seconds, while a file in a multipart form took 0.03 seconds per MiB. Each body used about seven times its size in memory during inspection. Send files as multipart forms instead of text inside JSON. For larger files, let the browser send them directly to object storage.
 
 A JSON document or form with 1,000 or more values receives 400. Set `WAF_ARGUMENTS_LIMIT` in `.env` to change that number for all sites. More values take longer to inspect.
 
