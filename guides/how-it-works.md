@@ -18,7 +18,7 @@ flowchart LR
 
 ## Gateway
 
-The gateway terminates TLS, checks host and SNI, selects a fixed upstream and route, limits bursts and inspects bodies with ModSecurity and CRS.
+The gateway terminates TLS, checks host and SNI, selects a fixed upstream and route, limits bursts and inspects bodies with ModSecurity and CRS. CRS inspects a request before the agent checks bans and quotas. Only the [limits per client](sites.md#limits-per-client) come first.
 
 Each worker keeps up to 32 idle origin connections per site for up to four seconds and retires connections after 1,000 requests. Configure origins to keep idle connections open longer than that. If an origin closes a reused connection, nginx retries once. It never repeats a request such as POST after sending it.
 

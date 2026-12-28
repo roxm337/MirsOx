@@ -126,13 +126,13 @@ An alias means that everything below the first path is the same page as below th
 
 With these settings, the gateway answers 400 if it cannot tell which page the origin would serve. That covers a path with an alias inside an alias, and, with `ignore_case`, paths that are not valid UTF-8, segments that end with a dot or a space, and the few letters that some servers fold to ASCII, such as `ſ`.
 
-MirsOx compares paths only. It cannot see a page chosen by a query parameter, such as `/index.php?route=login`. Give the front controller its own route and limit if the application works that way.
+MirsOx compares paths only. It cannot see a page chosen by a query parameter, such as `/index.php?route=login`. If the application works that way, give `/index.php` its own route and limit instead of an alias.
 
 ## Body limits
 
 The gateway accepts request bodies up to 1 MiB. Set `body_limit` on a site or on single routes, from `1KiB` to `16MiB`. A route setting wins over the site setting. The same number limits what the rule engine inspects, so no body reaches an origin without inspection. A larger body receives 413.
 
-Raise the limit only on routes that need it. A worker process inspects one body at a time, and other visitors of the same worker wait until it is done. In a local test, 1 MiB of JSON took 0.3 to 0.8 seconds and 16 MiB took 5 seconds, while a file in a multipart form took 0.03 seconds per MiB. Each body used about seven times its size in memory during inspection. Send files as multipart forms instead of text inside JSON. For larger files, let the browser send them directly to object storage.
+Raise the limit only on routes that need it. A worker process inspects one body at a time, and other visitors of the same worker wait until it is done. In a local test, 1 MiB of JSON took 0.3 to 0.8 seconds and 16 MiB took 5 seconds, while a file in a multipart form took 0.03 seconds per MiB. Each body used about seven times its size in memory during inspection. Send files as multipart forms instead of text inside JSON. CRS checks the fields and file names of a multipart form, and not the contents of its files, so scan uploads in your application if you need that. For larger files, let the browser send them directly to object storage.
 
 A JSON document or form with 1,000 or more values receives 400. Set `WAF_ARGUMENTS_LIMIT` in `.env` to change that number for all sites. More values take longer to inspect.
 
