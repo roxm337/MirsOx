@@ -21,8 +21,14 @@ client_header_timeout 10s;
 send_timeout 30s;
 # Also the pause before asking again for an origin name that failed to resolve.
 resolver_timeout 5s;
-limit_req_zone "$server_name:$binary_remote_addr" zone=visitor:10m rate=40r/s;
-limit_conn_zone "$server_name:$binary_remote_addr" zone=connections:10m;
+# As in the agent, one IPv6 /64 is one client. A mapped IPv4 address counts as IPv4.
+map $binary_remote_addr $client_network {
+    default $binary_remote_addr;
+    "~(?s)^\x00{10}\xff\xff(.{4})$" $1;
+    "~(?s)^(.{8}).{8}$" $1;
+}
+limit_req_zone "$server_name:$client_network" zone=visitor:10m rate=40r/s;
+limit_conn_zone "$server_name:$client_network" zone=connections:10m;
 limit_conn_status 429;
 limit_req_status 429;
 
