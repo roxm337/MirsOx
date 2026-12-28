@@ -1111,7 +1111,7 @@ mod tests {
     fn evidence_without_a_record_expires() {
         let mut reader = Reader::new(Arc::default());
         reader.pending.record(&crs::tests::sample(true)).unwrap();
-        reader.pending.age(Duration::from_secs(30));
+        reader.pending.age(Duration::from_secs(600));
         reader.read(br#"<190>Jan  1 00:00:00 probe: {"ready":204}"#);
         assert_eq!(reader.totals.evidence_pending.load(Relaxed), 0);
     }

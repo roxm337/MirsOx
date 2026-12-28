@@ -102,7 +102,9 @@ struct Matches {
 }
 
 const CAPACITY: usize = 4096;
-const LIFETIME: Duration = Duration::from_secs(30);
+// The record of a refused request waits for its client to read the answer. nginx gives up
+// after 30 seconds without progress, so evidence must live longer than that.
+const LIFETIME: Duration = Duration::from_secs(600);
 
 struct Entry {
     site: String,
@@ -391,6 +393,21 @@ pub mod tests {
             let line = sample(true).replace("private text", text);
             assert!(pending.record(&line).is_none());
         }
+    }
+
+    #[test]
+    fn a_client_cannot_outwait_the_evidence() {
+        let mut pending = Pending::new();
+        for block in [false, true] {
+            pending.record(&sample(block)).unwrap();
+        }
+        pending.age(Duration::from_secs(300));
+        assert_eq!(pending.take("shop.test", ID).unwrap()["score"], 10);
+        // A slow body delays the block instead of the record.
+        pending.record(&sample(false)).unwrap();
+        pending.age(LIFETIME);
+        pending.record(&sample(true)).unwrap();
+        assert_eq!(pending.take("shop.test", ID).unwrap()["score"], 10);
     }
 
     #[test]
