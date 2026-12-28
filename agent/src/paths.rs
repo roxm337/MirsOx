@@ -64,7 +64,9 @@ impl Paths {
                 && (!unambiguous(path.as_bytes())
                     || routes[..i].iter().any(|p| p.eq_ignore_ascii_case(path)))
             {
-                return Err("Two routes differ only in letter case, or one ends with a dot");
+                return Err(
+                    "Two routes differ only in letter case, or one is unclear like /a. or /a~1",
+                );
             }
         }
         Ok(())
@@ -111,13 +113,16 @@ impl Paths {
 
 // Unicode folds a few letters to ASCII, such as the Kelvin sign to `k`. Servers that
 // ignore case disagree about them, and about dots and spaces that end a segment.
+// Windows can open `wp-login.php` under a short name such as `WP-LOG~1.PHP`.
 fn unambiguous(path: &[u8]) -> bool {
     let folds_to_ascii = |c: char| {
         let mut folded = c.to_lowercase().flat_map(char::to_uppercase);
         !c.is_ascii() && (folded.any(|c| c.is_ascii()) || c.to_lowercase().any(|c| c.is_ascii()))
     };
+    let short_name = |pair: &[u8]| pair[0] == b'~' && pair[1].is_ascii_digit();
     std::str::from_utf8(path).is_ok_and(|text| {
         !text.split('/').any(|segment| segment.ends_with(['.', ' ']))
+            && !path.windows(2).any(short_name)
             && !text.chars().any(folds_to_ascii)
     })
 }
@@ -182,6 +187,7 @@ mod tests {
             "/Caf\u{e9}",
             "/\u{645}\u{631}\u{62d}\u{628}\u{627}",
             "/a.b/c",
+            "/~user",
         ] {
             assert_eq!(p.normalize(path.as_bytes()).unwrap(), path.as_bytes());
         }
@@ -195,6 +201,7 @@ mod tests {
             "/stra\u{1e9e}e",
             "/login.",
             "/login /x",
+            "/WP-LOG~1.PHP",
         ] {
             assert_eq!(p.normalize(path.as_bytes()), None, "{path}");
         }
@@ -237,6 +244,7 @@ mod tests {
         assert!(check(&Paths::default(), &["/login", "/Login", "/a."]).is_ok());
         assert!(check(&paths(true, &[]), &["/login", "/Login/"]).is_err());
         assert!(check(&paths(true, &[]), &["/login."]).is_err());
+        assert!(check(&paths(true, &[]), &["/a~1"]).is_err());
         for aliases in [
             &[("/", "/a")][..],
             &[("/a/", "/")],

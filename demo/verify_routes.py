@@ -404,9 +404,10 @@ def matching(stack):
         status, page = stack.visit("windows", path, headers={"Accept": "text/html"})
         assert status == 403 and b"data-ticket" in page, path
     unclear = ("/index.php/index.php/login", "/lo%C5%BFin", "/%E2%84%AAey")
-    unclear += ("/login.", "/login%20/next", "/%FF")
+    unclear += ("/login.", "/login%20/next", "/%FF", "/LOGIN~1")
     assert statuses("windows", *unclear) == [400] * len(unclear)
-    assert statuses("shop", "/index.php/index.php", "/login.") == [200, 200]
+    plain = ("/index.php/index.php", "/login.", "/LOGIN~1")
+    assert statuses("shop", *plain) == [200] * len(plain)
     # The origin still receives the path as the visitor sent it.
     arabic = "/%D9%85%D8%B1%D8%AD%D8%A8%D8%A7"
     for path in ("/Index.php/News", arabic):

@@ -128,7 +128,7 @@ paths = { ignore_case = true, aliases = { "/index.php" = "/" } }
 
 An alias means that everything below the first path is the same page as below the second. Up to eight aliases are possible. Write routes and rules for the plain path, such as `/login`. `paths` cannot be combined with `path_parameters`. The origin still receives the path as the visitor sent it.
 
-With these settings, the gateway answers 400 if it cannot tell which page the origin would serve. That covers a path with an alias inside an alias, and, with `ignore_case`, paths that are not valid UTF-8, segments that end with a dot or a space, and the few letters that some servers fold to ASCII, such as `ſ`.
+With these settings, the gateway answers 400 if it cannot tell which page the origin would serve. That covers a path with an alias inside an alias, and, with `ignore_case`, paths that are not valid UTF-8, segments that end with a dot or a space, short Windows names such as `WP-LOG~1.PHP`, and the few letters that some servers fold to ASCII, such as `ſ`.
 
 MirsOx compares paths only. It cannot see a page chosen by a query parameter, such as `/index.php?route=login`. If the application works that way, give `/index.php` its own route and limit instead of an alias.
 
