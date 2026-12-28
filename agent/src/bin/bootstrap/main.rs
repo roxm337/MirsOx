@@ -300,11 +300,28 @@ async fn initialize() -> Result<(), ServiceError> {
     let policies = snapshot(tx.client(), &plan.deployment).await?;
     tx.commit().await?;
     mirsox_agent::signed_policy::initialize(&policies)?;
+    listen_on_ipv6()?;
     publish("/rendered/routes.json", &plan.manifest)?;
     publish("/rendered/sites.json", &plan.deployment)?;
     atomic_write("/rendered/sites.conf", |writer| {
         writer.write_all(plan.nginx.as_bytes())
     })?;
+    Ok(())
+}
+
+// nginx refuses to start with an IPv6 listener on a kernel without IPv6. Bootstrap runs
+// on the same kernel. Keep this out of sites.conf, which only depends on the site file.
+fn listen_on_ipv6() -> Result<(), ServiceError> {
+    let supported = std::net::UdpSocket::bind("[::]:0").is_ok();
+    for (file, options) in [
+        ("ipv6_default.inc", "ssl default_server"),
+        ("ipv6_site.inc", "ssl"),
+    ] {
+        atomic_write(&format!("/rendered/{file}"), |out| match supported {
+            true => writeln!(out, "listen [::]:8443 {options};"),
+            false => writeln!(out, "# No IPv6 on this host"),
+        })?;
+    }
     Ok(())
 }
 

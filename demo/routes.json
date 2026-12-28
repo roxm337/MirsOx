@@ -8,6 +8,13 @@
       "owner": "gateway"
     },
     {
+      "action": "reject_handshake_or_421",
+      "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
       "action": "check_generation",
       "bind": "127.0.0.1:8090",
       "class": "health",
@@ -51,7 +58,17 @@
       "class": "error",
       "match": "@unavailable",
       "owner": "gateway"
+    },
+    {
+      "action": "403",
+      "class": "error",
+      "match": "@unverified",
+      "owner": "gateway"
     }
+  ],
+  "protocols": [
+    "http/1.1",
+    "h2"
   ],
   "schema": 1,
   "sites": [
@@ -184,5 +201,5 @@
       "site": "community"
     }
   ],
-  "sites_conf_sha256": "b3d2f3c266a2c2f598c58020ebd594aa3884b6c24432ceea433dfea5f7d69ea1"
+  "sites_conf_sha256": "61a697038430df4129d172c10657495e717edd6234074eac8c4b22945a5acac2"
 }

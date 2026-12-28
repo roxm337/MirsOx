@@ -82,6 +82,9 @@ map $retry $retry_seconds {
 }
 server {
     listen 8443 ssl default_server;
+    # Bootstrap writes this file if the host supports IPv6.
+    include /rendered/ipv6_default*.inc;
+    http2 on;
     ssl_reject_handshake on;
     return 421;
 }

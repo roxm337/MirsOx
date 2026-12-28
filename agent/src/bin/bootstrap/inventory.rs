@@ -10,9 +10,11 @@ pub fn manifest(generation: &str, nginx: &str, sites: Vec<Value>) -> Value {
         "sites_conf_sha256": format!("{:x}", Sha256::digest(nginx.as_bytes())),
         "listeners": [
             {"bind":"8443", "class":"default_reject", "owner":"gateway", "action":"reject_handshake_or_421"},
+            {"bind":"[::]:8443", "class":"default_reject", "owner":"gateway", "action":"reject_handshake_or_421", "requires":"ipv6"},
             {"bind":"127.0.0.1:8090", "match":"= /ready", "class":"health", "owner":"agent", "action":"check_generation"},
             {"bind":"127.0.0.1:8090", "match":"/", "class":"local_reject", "owner":"gateway", "action":"404"}
         ],
+        "protocols": ["http/1.1", "h2"],
         "per_site": [
             {"match":"= /_waf_check", "class":"internal", "owner":"agent", "action":"policy_decision"},
             {"match":"= /_waf_verify", "class":"verification", "owner":"agent", "action":"verify_ticket", "checks":["post","burst","1k_limit"]},

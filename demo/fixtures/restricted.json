@@ -8,6 +8,13 @@
       "owner": "gateway"
     },
     {
+      "action": "reject_handshake_or_421",
+      "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
       "action": "check_generation",
       "bind": "127.0.0.1:8090",
       "class": "health",
@@ -51,7 +58,17 @@
       "class": "error",
       "match": "@unavailable",
       "owner": "gateway"
+    },
+    {
+      "action": "403",
+      "class": "error",
+      "match": "@unverified",
+      "owner": "gateway"
     }
+  ],
+  "protocols": [
+    "http/1.1",
+    "h2"
   ],
   "schema": 1,
   "sites": [
@@ -113,5 +130,5 @@
       "site": "shop"
     }
   ],
-  "sites_conf_sha256": "a258361adcdfecf4c7d0e443d6e6349dcb57a8c3d2012cf48deab493792bc5c6"
+  "sites_conf_sha256": "d267521c09ac25e74af8c88dff6acd1bf3026e491f64c78675e9ca7f69080af8"
 }
