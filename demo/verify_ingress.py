@@ -6,7 +6,6 @@ import http.client
 import json
 import os
 import random
-import shutil
 import socket
 import ssl
 import subprocess
@@ -31,20 +30,18 @@ LATER = ("burst", "held", "extra", "over-quota", "banned", "agent-down")
 
 
 def prepare(directory):
-    """Use the acceptance sites, with a certificate for the third one."""
-    directory.chmod(0o755)
+    """Use the acceptance sites with new certificates, never the operator's keys."""
     certs = directory / "certs"
     certs.mkdir()
-    for name in ("shop.crt", "shop.key", "community.crt", "community.key"):
-        shutil.copyfile(ROOT / ".runtime/certs" / name, certs / name)
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
-        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", "/CN=docs.test"]
-        + ["-addext", "subjectAltName=DNS:docs.test"]
-        + ["-keyout", certs / "docs.key", "-out", certs / "docs.crt"],
-        check=True,
-        capture_output=True,
-    )
+    for name in ("shop", "community", "docs"):
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
+            + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}.test"]
+            + ["-addext", f"subjectAltName=DNS:{name}.test"]
+            + ["-keyout", certs / f"{name}.key", "-out", certs / f"{name}.crt"],
+            check=True,
+            capture_output=True,
+        )
     for file in certs.iterdir():
         file.chmod(0o444)
     certs.chmod(0o755)
