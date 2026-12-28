@@ -24,16 +24,20 @@ The gateway checks site identity and path constraints before forwarding. The lon
 
 | Class | Responsible component and intended behavior | Application origin |
 | --- | --- | --- |
-| Default listener | Gateway rejects unknown TLS names or returns 421 | Never |
+| Default listener | Gateway rejects unknown TLS names or returns 421, on IPv4 and, if the host supports it, IPv6 | Never |
 | Site guard | Gateway rejects mismatched identities or invalid paths with 421 or 400 | Never on rejection |
-| Exact and prefix | Gateway applies connection and burst limits, CRS and an agent decision to the segment and its descendants | Selected site only on allow |
+| Exact, prefix and pattern | Gateway applies connection and burst limits, CRS and an agent decision to the segment and its descendants | Selected site only on allow |
 | Fallback | Explicit root route uses the same application controls | Selected site only on allow |
 | WebSocket option | Gateway enables upgrade on a configured application route. Checks cover the HTTP handshake. Frame contents are out of scope. | Upgraded connection on acceptance |
 | Local reject | Gateway returns 404 for an unmatched path without a root route | Never |
 | Internal check | Gateway issues an internal subrequest to the policy agent with selected metadata and no request body | Never |
-| Verification | Gateway restricts the browser endpoint to POST with a burst limit and 1 KiB limit. Agent validates the ticket. | Never |
+| Verification | Gateway restricts the browser endpoint to POST with a burst limit and 1 KiB limit. CRS inspects the request. Agent refuses banned clients and validates the ticket. | Never |
 | Error handlers | Gateway handles refusal, challenge, quota or unavailability locally | Never from the handler |
 | Private health | Loopback readiness checks the agent generation. Other paths return 404. | Never |
+
+The gateway speaks HTTP/1.1 and HTTP/2 over TLS 1.2 and 1.3. WebSockets use HTTP/1.1. HTTP/3 is off.
+
+A site with [path settings](sites.md#origins-that-serve-one-page-under-several-paths) lists extra locations. `alias` marks the paths of an alias. A pattern location ignores letter case.
 
 ## Review before deployment
 
@@ -45,7 +49,7 @@ mkdir -p .runtime
 cargo run --locked --manifest-path agent/Cargo.toml --bin bootstrap -- inventory demo/sites.toml > .runtime/candidate.json
 ```
 
-Schema 1 lists global listeners, shared per-site handlers and each site's locations. The owner names the responsible runtime component. The generation hashes the complete TOML file, including whitespace. The second digest covers the exact rendered sites.conf bytes. Neither digest authenticates a deployment or covers external nginx includes, certificates, live policy revisions or the CRS engine.
+Schema 1 lists global listeners, shared per-site handlers and each site's locations. The owner names the responsible runtime component. The generation hashes the complete TOML file, including whitespace. The second digest covers the exact rendered sites.conf bytes. Neither digest authenticates a deployment or covers external nginx includes, the IPv6 listener files, certificates, live policy revisions or the CRS engine.
 
 After startup, use Bash and jq to compare the candidate with the gateway's mounted files. Stop rollout on a mismatch and check the build and configuration generation before resuming.
 
@@ -84,7 +88,7 @@ docker compose up --no-build --wait
 docker compose port gateway 8443
 ```
 
-Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
+Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI. That endpoint logs only requests that CRS refuses, and never the ticket. These markers do not change the anomaly score.
 
 After requests finish and WebSockets close, capture a snapshot before stopping the disposable stack.
 

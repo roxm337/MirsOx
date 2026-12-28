@@ -56,6 +56,27 @@ Prometheus exposes `waf_checks_active`, `waf_checks_queued`, `waf_checks_limit`,
 
 The isolated diagnostics check in `demo/benchmark.py` verifies queue saturation, deadline handling, metrics and recovery without pausing the running sites.
 
+## Gateway capacity
+
+All sites share the connections of the gateway. Each worker process, one per CPU core, holds up to 4,096. A request to an origin uses two of them, and an open WebSocket keeps two. Raise the number with `WAF_WORKER_CONNECTIONS` in `.env` and recreate the gateway. Stay below 32,768, because the container allows 65,536 open files per process.
+
+Limits per client start once the gateway has read the request headers. A connection that never sends them closes after 10 seconds and is not limited by address. If someone opens thousands of such connections, limit new connections per address in the host firewall or the load balancer in front of MirsOx.
+
+## IPv6 visitors
+
+The gateway listens on IPv6 if the host supports it. By default Docker publishes the port on `127.0.0.1` only, and the gateway network has no IPv6. Without IPv6 on that network, Docker can present all IPv6 visitors as one address, so they would share one limit and one ban. Turn on both in `compose.override.yaml`.
+
+```yaml
+services:
+  gateway:
+    ports: ["[::]:443:8443"]
+networks:
+  edge:
+    enable_ipv6: true
+```
+
+Docker must recreate the network, so run `docker compose down` and start the stack again. Volumes stay. Then check in Traffic explorer that two IPv6 visitors from different networks have different client addresses. Limits, quotas and bans count one /64 network as one client.
+
 ## Backup and disaster recovery
 
 Back up the running deployment from the project root. Use a new directory for each backup. The command streams a PostgreSQL archive to disk, checks its directory of contents and saves the policy checkpoint, site configuration and SHA-256 checksums. Repeat the backup if a concurrent policy publication interrupts it.
