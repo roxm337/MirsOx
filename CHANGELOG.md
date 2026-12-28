@@ -7,6 +7,11 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 ### Changed
 
 - New MirsOx logo in the console and README, with source files in `brand/`.
+- Upload parsing is stricter. Clients that send an unquoted `=` in the multipart boundary, such as some older Java libraries, now get a 400.
+
+### Security
+
+- The gateway image now uses ModSecurity 3.0.19 and CRS 4.25.3. ModSecurity 3.0.19 fixes [53 advisories](https://github.com/owasp-modsecurity/ModSecurity/releases/tag/v3.0.19), including ways to hide part of an upload from inspection.
 
 ## [0.1.1] - 2026-12-25
 
