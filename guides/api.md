@@ -27,7 +27,7 @@ The API requires `Authorization: Bearer <operator token>`. Use the following rou
 | GET or PUT /v1/sites/{id}/thresholds | Inspect or update the `denied` and `errors` thresholds |
 | GET /v1/sites/{id}/audit | Read actions, newest first |
 | GET /v1/sites/{id}/bans | List active bans and expiry times |
-| GET /v1/sites/{id}/revisions/{revision} | Read a previous policy for comparison or restoration |
+| GET /v1/sites/{id}/revisions/{revision} | Read a previous policy for comparison or restoration, fitted to the current routes. `route_changes` lists the differences. If `restorable` is false, it gives the reason and `policy` is the stored text. |
 | GET /v1/sites | List enrolled hosts and routes |
 | GET /v1/feeds | Inspect source URLs, refresh schedules, range counts, expiry and agent confirmation |
 | GET /v1/sites/{id} | Read current policy, desired revision and agent heartbeat |

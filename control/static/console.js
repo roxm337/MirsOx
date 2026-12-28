@@ -969,17 +969,18 @@ function differences(old, p) {
   return rows.join("");
 }
 let draft;
-function review(p, version) {
+function review(p, version, routes = [], restorable = true) {
   const changes = differences(snapshot.policy, p);
   draft = { policy: p, expected_revision: snapshot.revision };
   drawer(
     version ? "Revision " + version : "Review changes",
     `<form id="publish" class="stack">
  <p>${h(site.host)} · Compared with revision ${snapshot.revision}</p>
+ ${routes.length ? `<p>${restorable ? "Adapted to the current routes" : "This revision cannot be restored"}: ${h(routes.join(", "))}</p>` : ""}
  <div>${changes || "No changes from the current policy."}</div>
  ${version ? `<details><summary>View policy</summary><pre>${h(JSON.stringify(p, null, 2))}</pre></details>` : ""}
  ${
-   operator && changes
+   operator && changes && restorable
      ? `<label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
  <button class="primary">${version ? "Restore as new revision" : "Publish changes"}</button>`
      : ""
@@ -1820,7 +1821,9 @@ document.addEventListener("click", (event) => {
   if (btn.id === "versions" && $("policy")) return task(versions);
   if (d.version)
     return task(async () =>
-      review((await api(path("/revisions/" + d.version))).policy, d.version),
+      api(path("/revisions/" + d.version)).then((r) =>
+        review(r.policy, d.version, r.route_changes, r.restorable),
+      ),
     );
 });
 function connectChart() {

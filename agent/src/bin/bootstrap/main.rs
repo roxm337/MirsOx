@@ -1,6 +1,7 @@
 //! One-shot startup. Only the volume ownership step needs root.
 mod inventory;
 mod locations;
+mod migration;
 mod origin;
 mod preflight;
 use mirsox_agent::{
@@ -118,6 +119,22 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
             {
                 return Err("Invalid or duplicate route ID or path".into());
             }
+        }
+        let former: Vec<_> = site
+            .routes
+            .iter()
+            .filter_map(|r| r.renamed_from.as_ref())
+            .collect();
+        if former
+            .iter()
+            .any(|old| !id.is_match(old) || routes.contains(old))
+            || former.iter().collect::<HashSet<_>>().len() != former.len()
+        {
+            return Err(format!(
+                "Site {}: renamed_from must name a route ID that no route uses now",
+                site.id
+            )
+            .into());
         }
         site.paths
             .check(site.routes.iter().map(|route| route.path.as_str()))
@@ -246,10 +263,14 @@ fn server(
     )
 }
 
+fn mounted() -> Result<Plan, ServiceError> {
+    let geo = mirsox_agent::geo::Geo::open()?.availability();
+    compile_with(&fs::read_to_string("/config/sites.toml")?, geo)
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn initialize() -> Result<(), ServiceError> {
-    let geo = mirsox_agent::geo::Geo::open()?.availability();
-    let plan = compile_with(&fs::read_to_string("/config/sites.toml")?, geo)?;
+    let plan = mounted()?;
     let (mut db, conn) = database("waf")?.connect(tokio_postgres::NoTls).await?;
     tokio::spawn(conn);
     let tx = db.transaction().await?;
@@ -272,6 +293,10 @@ async fn initialize() -> Result<(), ServiceError> {
     for (site, policy) in plan.deployment.sites.iter().zip(&plan.initial) {
         tx.execute(&seed, &[&site.id, policy]).await?;
     }
+    for change in migration::changes(&tx, &plan).await? {
+        change.save(&tx).await?;
+        println!("{change}");
+    }
     let policies = snapshot(tx.client(), &plan.deployment).await?;
     tx.commit().await?;
     mirsox_agent::signed_policy::initialize(&policies)?;
@@ -292,10 +317,11 @@ fn main() -> Result<(), ServiceError> {
             println!("{}", serde_json::to_string_pretty(&plan.manifest)?);
             return Ok(());
         }
+        [cmd] if cmd == "plan" => return migration::plan(),
         [cmd] if cmd == "initialize" => return initialize(),
         [] => {}
         _ => return Err(
-            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml>"
+            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml> | plan"
                 .into(),
         ),
     }
@@ -458,6 +484,15 @@ shop={requests=1,seconds=10}
             assert!(nginx.contains(&format!("proxy_read_timeout {wait};")));
         }
         assert!(compile(&site.replace("2MiB", "17MiB")).is_err());
+    }
+    #[test]
+    fn a_renamed_route_names_an_unused_id() {
+        let site = |route: &str| compile(&FIXTURE.replace("{id=\"shop\",", route));
+        assert!(site("{id=\"shop\",renamed_from=\"cart\",").is_ok());
+        for old in ["shop", "", "Cart", "a b"] {
+            let route = format!("{{id=\"shop\",renamed_from=\"{old}\",");
+            assert!(site(&route).is_err(), "{old}");
+        }
     }
     #[test]
     fn path_parameters_are_refused_unless_enabled() {

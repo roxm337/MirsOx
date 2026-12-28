@@ -78,6 +78,33 @@ routes = [
 ]
 ```
 
+## Change routes on a live site
+
+You can change a route's path, or add, rename and remove routes, without losing policies or their history. Edit `demo/sites.toml` like this.
+
+- **Add:** list the route and give it a limit under `[sites.initial.quotas]`. That limit is used when the route first appears.
+- **Rename:** change the ID, change it under `[sites.initial.quotas]` too, and add `renamed_from`, such as `{ id = "signin", path = "/login", renamed_from = "login" }`. The limit, rules and browser protection move to the new ID. You can remove `renamed_from` later.
+- **Remove:** first publish a policy in the console without rules or browser protection for that route. Then delete the route and its limit. Its paths move to the next matching route.
+
+With the database running, check what the change does to the stored policies. This command changes nothing.
+
+```sh
+docker compose run --rm --no-deps bootstrap bootstrap plan
+```
+
+```text
+shop   revision 8   login renamed to signin, search added with 30 requests per 60 s
+Validated 2 sites. 1 stored policies would change. Nothing was written
+```
+
+If the command reports an error, fix it before you continue. The next command stops the gateway first, so a refused change would take the sites offline until you correct the file or put the previous one back.
+
+```sh
+docker compose up -d --no-build --force-recreate --wait
+```
+
+The bootstrap job saves each change as a new policy revision with an audit record. **Revision history** shows older revisions fitted to the current routes. A revision with rules for a route that no longer exists stays readable and cannot be restored. Counters of a renamed route start again, and earlier traffic records keep the old route ID.
+
 ## Origins that serve one page under several paths
 
 Routes, limits, path rules and browser checks compare paths exactly. If the origin also answers `/Login` or `/index.php/login` with its login page, a visitor can use that spelling to get around the controls on `/login`. Tell MirsOx how the origin reads paths. Both settings are off by default.

@@ -3,6 +3,7 @@ pub mod geo;
 pub mod limits;
 pub mod paths;
 pub mod resources;
+pub mod routes;
 pub mod rules;
 pub mod signed_policy;
 use ipnet::IpNet;
@@ -87,6 +88,9 @@ pub struct Route {
     pub websocket: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_limit: Option<limits::Size>,
+    /// The ID that stored policies used for this route before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 pub fn deployment() -> io::Result<Deployment> {
@@ -210,7 +214,7 @@ pub struct Policy {
     #[serde(default)]
     rules: Vec<rules::Rule>,
     filters: HashMap<Group, Mode>,
-    quotas: HashMap<String, Budget>,
+    pub quotas: HashMap<String, Budget>,
     #[serde(default)]
     networks: HashMap<Group, Vec<String>>,
 }

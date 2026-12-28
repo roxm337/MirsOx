@@ -231,8 +231,8 @@ class Stack:
         self.configure(self.address())
         self.apply()
 
-    def apply(self):
-        compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "90")
+    def apply(self, *options):
+        compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "90", *options)
         self.port = int(compose("port", "gateway", "8443").split(":")[-1])
         self.admin = int(compose("port", "control", "8000").split(":")[-1])
         self.trust = ssl.create_default_context(cafile=str(self.certs / "root.crt"))
@@ -373,12 +373,89 @@ def bodies(stack):
     print("Body limits match inspection on every route", flush=True)
 
 
+def changing(stack):
+    """Rename, add and remove routes of a live site."""
+
+    def bootstrap(*command):
+        try:
+            return compose(
+                *["run", "--rm", "--no-deps", "-T", "bootstrap", "bootstrap", *command]
+            )
+        except subprocess.CalledProcessError as error:
+            return "FAILED " + error.output
+
+    def publish(change):
+        state = stack.api("shop")
+        update = {
+            "expected_revision": state["revision"],
+            "policy": {**state["policy"], **change},
+        }
+        revision = stack.api("shop", update, "PUT")["revision"]
+        eventually(lambda: stack.api("shop")["agent_revision"] == revision)
+
+    def stored():
+        return [r["revision"] for r in stack.api("shop/revisions")]
+
+    quotas = stack.api("shop")["policy"]["quotas"]
+    rule = {"id": "watch", "action": "observe", "route": "login-file"}
+    publish(
+        {
+            "quotas": {**quotas, "login": {"requests": 5, "seconds": 30}},
+            "defense": {"mode": "observe", "threshold": 100, "routes": ["login"]},
+            "rules": [rule],
+        }
+    )
+    stack.sites["shop"] = site(
+        "shop",
+        routes={
+            "signin": ("/login", 'renamed_from="login"'),
+            "search": ("/search", ""),
+            "upload": ("/upload", 'body_limit="5MiB"'),
+            "pages": ("/", ""),
+        },
+    )
+    stack.configure(stack.address())
+    # A rule still names a removed route. Nothing may change until it is gone.
+    refused = bootstrap("plan")
+    assert "FAILED" in refused and "login-file" in refused, refused
+    assert "rule watch" in refused and "renamed_from" in refused, refused
+    assert "FAILED" in bootstrap()
+    assert stack.visit("shop")[0] == 200
+    assert stored() == [2, 1]
+    publish({"rules": []})
+    planned = bootstrap("plan")
+    summary = "login renamed to signin, known removed, login-file removed, search added"
+    assert f"revision 4   {summary} with 1000 requests" in planned, planned
+    assert stored() == [3, 2, 1]
+    stack.apply("--force-recreate")
+    eventually(lambda: stack.api("shop")["agent_revision"] == 4)
+    policy = stack.api("shop")["policy"]
+    assert policy["quotas"]["signin"] == {"requests": 5, "seconds": 30}
+    assert set(policy["quotas"]) == {"signin", "search", "upload", "pages"}
+    assert policy["defense"]["routes"] == ["signin"]
+    eventually(lambda: stack.visit("shop")[0] == 200)
+    statuses = [stack.visit("shop", "/login")[0] for _ in range(6)]
+    assert statuses == [200] * 5 + [429], statuses
+    first, second = (stack.api(f"shop/revisions/{n}") for n in (1, 2))
+    assert first["restorable"] and first["policy"]["quotas"]["signin"]["requests"] == 3
+    assert not second["restorable"] and second["policy"]["rules"][0]["id"] == "watch"
+    assert "login-file" in second["route_changes"][0]
+    audit = [(a["operation"], a["subject"]) for a in stack.api("shop/audit")]
+    assert ("Policy saved", "Revision 4") in audit
+    assert ("Policy published", "Revision 4") in audit
+    assert "0 stored policies would change" in bootstrap("plan")
+    bootstrap()
+    assert stored() == [4, 3, 2, 1]
+    print("Route changes keep limits, protection and history", flush=True)
+
+
 def run(folder):
     stack = Stack(folder)
     stack.start()
     origins(stack)
     matching(stack)
     bodies(stack)
+    changing(stack)
 
 
 if __name__ == "__main__":

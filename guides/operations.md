@@ -8,8 +8,11 @@ When changing the gateway template, upgrading from the Python services or editin
 
 ```sh
 docker compose build agent
+docker compose run --rm --no-deps bootstrap bootstrap plan
 docker compose up -d --no-build --force-recreate --wait
 ```
+
+The second command checks the site file against the stored policies and changes nothing. Stop there if it reports an error, because the last command stops the gateway before the bootstrap job runs. See [changing routes](sites.md#change-routes-on-a-live-site).
 
 Services restart after a crash. They also come back after a reboot if Docker starts with the host. A service you stop with `docker compose stop` stays stopped.
 
