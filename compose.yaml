@@ -157,9 +157,15 @@ services:
       MODSEC_REQ_BODY_LIMIT: "1048576"
       MODSEC_REQ_BODY_NOFILES_LIMIT: "1048576"
       MODSEC_REQ_BODY_JSON_DEPTH_LIMIT: "32"
+      # Each value in a form or JSON document counts. This number and above receive 400.
+      MODSEC_ARGUMENTS_LIMIT: "${WAF_ARGUMENTS_LIMIT:-1000}"
+      # Per worker process and shared by all sites. A proxied request uses two.
+      WORKER_CONNECTIONS: "${WAF_WORKER_CONNECTIONS:-4096}"
       ALLOWED_METHODS: GET HEAD POST PUT PATCH DELETE OPTIONS
       SERVER_TOKENS: "off"
       LOGLEVEL: crit
+    ulimits:
+      nofile: 65536
     healthcheck:
       test: [CMD, curl, -fsS, --max-time, "1", http://127.0.0.1:8090/ready]
       interval: 5s
