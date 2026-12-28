@@ -71,6 +71,11 @@ map $request_uri $path_parameters {
     default 0;
     "~*^[^?]*(;|%3b)" 1;
 }
+# On the verification endpoint, a refusal without an agent answer comes from CRS.
+map $upstream_status $refused_by_inspection {
+    default 0;
+    "" 1;
+}
 map $retry $retry_seconds {
     default "";
     "~^[1-9][0-9]{0,3}$" $retry;

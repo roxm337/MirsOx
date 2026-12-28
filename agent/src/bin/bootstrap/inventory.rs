@@ -17,7 +17,8 @@ pub fn manifest(generation: &str, nginx: &str, sites: Vec<Value>) -> Value {
             {"match":"= /_waf_check", "class":"internal", "owner":"agent", "action":"policy_decision"},
             {"match":"= /_waf_verify", "class":"verification", "owner":"agent", "action":"verify_ticket", "checks":["post","burst","1k_limit"]},
             {"match":"@refused", "class":"error", "owner":"gateway", "action":"refuse_or_challenge"},
-            {"match":"@unavailable", "class":"error", "owner":"gateway", "action":"503"}
+            {"match":"@unavailable", "class":"error", "owner":"gateway", "action":"503"},
+            {"match":"@unverified", "class":"error", "owner":"gateway", "action":"403"}
         ],
         "sites":sites
     })

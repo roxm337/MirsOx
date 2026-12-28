@@ -52,7 +52,10 @@ def reconcile(key, group, sites):
     if "duplicate" in group:
         issues.append("duplicate_record")
     if "verification" in group:
-        if origin or gateway or edge or "headers" not in group:
+        # The endpoint records only requests that CRS refuses.
+        refused = status == 403 and not forwarded and gateway.get("status") == 403
+        recorded = (gateway or edge) and not refused
+        if origin or recorded or "headers" not in group:
             issues.append("unexpected_verification_records")
     elif not gateway or not edge:
         issues.append("missing_gateway_or_edge")
