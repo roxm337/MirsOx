@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "mirsox-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "axum",
