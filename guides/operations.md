@@ -25,7 +25,49 @@ The agent sends its sample with the existing Redis heartbeat. The collector uses
 
 The control service checks Redis memory use and its configured limit, PostgreSQL connection pool activity and probe times for both dependencies. The probes run concurrently on demand with a 1.5-second timeout per dependency and share a two-second cache. Probe times include connection waits. The P95 duration in Overview measures gateway requests separately.
 
-**Prometheus** can scrape `http://127.0.0.1:18090/metrics` from the local machine with the viewer bearer token. Keep the management listener private. The viewer token also grants read access to the console. Configure the scraper to read the token from the protected `.runtime/viewer_token` file. Missing values are omitted from the text output. Monitor `waf_heartbeat_fresh` and `waf_dependency_up` alongside CPU, memory and pool metrics so missing data is visible.
+## Prometheus
+
+Prometheus has its own credential in `.runtime/metrics/token`. It can read `/metrics` and nothing else, and it keeps working when shared tokens are off. `./demo/init.sh` creates it. After an upgrade from v0.1.2, run that script once and recreate the control service.
+
+```sh
+./demo/init.sh
+docker compose up -d --no-deps --force-recreate control
+```
+
+The `.runtime` folder is private to your user, so give Prometheus its own copy.
+
+```sh
+sudo install -m 0400 -o prometheus .runtime/metrics/token /etc/prometheus/mirsox_token
+```
+
+```yaml
+scrape_configs:
+  - job_name: mirsox
+    authorization:
+      credentials_file: /etc/prometheus/mirsox_token
+    static_configs:
+      - targets: ["127.0.0.1:18090"]
+```
+
+**If you scrape with the viewer token today,** switch to this credential first and check that the target is up. Then [turn off shared tokens](accounts.md#turn-off-shared-tokens). The viewer token also opens the console, and it stops working at that point.
+
+A Prometheus container on another network reaches the console through a hostname. Add that name to [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer). Keep the management listener private.
+
+**Change the token** without missing a scrape. The file can hold two tokens, one per line. Changes take effect without a restart.
+
+```sh
+cd .runtime/metrics
+# Add a new token. Both work now.
+(cat token; openssl rand -hex 32) > next && chmod 444 next && mv -f next token
+# Give the new one to Prometheus, then check that the target is still up.
+tail -n 1 token | sudo install -m 0400 -o prometheus /dev/stdin /etc/prometheus/mirsox_token
+# Keep only the new one. The old one stops working.
+tail -n 1 token > next && chmod 444 next && mv -f next token
+```
+
+To revoke access at once, delete the file. Running `./demo/init.sh` again creates a new token.
+
+Missing values are omitted from the text output. Monitor `waf_heartbeat_fresh` and `waf_dependency_up` alongside CPU, memory and pool metrics so missing data is visible.
 
 ## Request diagnostics and overload protection
 
