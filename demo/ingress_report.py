@@ -4,7 +4,6 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -178,6 +177,9 @@ def spread(entry):
 
 
 def load_cases(path):
+    # Python 3.11. The commands in the guide also run on 3.9 and need no cases.
+    import tomllib
+
     cases = {}
     for entry in tomllib.loads(Path(path).read_text())["case"]:
         for case in spread(entry):

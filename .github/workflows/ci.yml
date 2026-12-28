@@ -46,7 +46,11 @@ jobs:
           agent/target/debug/bootstrap inventory demo/fixtures/acceptance.toml > "$RUNNER_TEMP/acceptance.json"
           diff -u demo/fixtures/acceptance.json "$RUNNER_TEMP/acceptance.json"
       - name: Ingress evidence unit tests
-        run: python3 -m unittest discover -s demo -p 'test_*.py'
+        run: |
+          python3 -m unittest discover -s demo -p 'test_*.py'
+          # Operators run these two commands with the oldest Python that MirsOx supports.
+          cd demo
+          uv run --no-project --python 3.9 python -c 'import ingress_config, ingress_report'
       - name: Python lint
         run: uvx ruff@0.17.8 check demo
       - name: Console syntax

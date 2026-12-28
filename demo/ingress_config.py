@@ -1,5 +1,7 @@
 """Compare an ingress inventory with `nginx -T` output from the running gateway."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
@@ -88,7 +90,7 @@ def split(dump):
     """Return each dumped file exactly as nginx read it."""
     parts = MARKER.split(dump)
     files = {}
-    for name, text in zip(parts[1::2], parts[2::2], strict=True):
+    for name, text in zip(parts[1::2], parts[2::2]):
         if name in files or not text.startswith("\n") or not text.endswith("\n"):
             raise ValueError("incomplete dump")
         files[name] = text[1:-1]
