@@ -131,10 +131,10 @@ fn attributed(
 
 async fn decide(
     app: &App,
+    snapshot: &Snapshot,
     headers: HeaderMap,
     redis_elapsed: &mut Option<Duration>,
 ) -> Option<Response> {
-    let snapshot = app.policy.borrow().clone();
     if header(&headers, "x-generation")? != snapshot.generation {
         return None;
     }
@@ -325,7 +325,13 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     let entered = Instant::now();
     let mut redis = None;
     let budget = Duration::from_millis(300).saturating_sub(start.elapsed());
-    let mut response = match timeout(budget, decide(&app, headers, &mut redis)).await {
+    let snapshot = app.policy.borrow().clone();
+    // Name the revision that this very check uses, even if another one loads meanwhile.
+    let revision = header(&headers, "x-site")
+        .and_then(|site| snapshot.sites.get(site))
+        .map(|policy| policy.revision);
+    let decision = decide(&app, &snapshot, headers, &mut redis);
+    let mut response = match timeout(budget, decision).await {
         Ok(Some(response)) => response,
         Ok(None) => unavailable("invalid-check"),
         Err(_) => unavailable("agent-timeout"),
@@ -336,10 +342,14 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
         redis,
         header(response.headers(), "x-waf-failure"),
     );
-    response.headers_mut().insert(
+    let metadata = response.headers_mut();
+    metadata.insert(
         "x-waf-check-us",
         (start.elapsed().as_micros() as u64).into(),
     );
+    if let Some(revision) = revision {
+        metadata.insert("x-waf-revision", revision.into());
+    }
     response
 }
 

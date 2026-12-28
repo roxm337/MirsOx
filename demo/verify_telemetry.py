@@ -1,7 +1,9 @@
 """Exercise what MirsOx records about itself. Every request here is synthetic."""
 
+import hashlib
 import http.client
 import json
+import re
 import subprocess
 import urllib.request
 
@@ -16,6 +18,7 @@ def raw(*args, expect=0):
         cwd=ROOT,
         env=ENV,
         capture_output=True,
+        check=False,
     )
     assert expect is None or done.returncode == expect, (args, done.stderr[-400:])
     return done.stdout.decode(errors="replace")
@@ -107,8 +110,41 @@ def response_blocks():
     print("Stopped responses are CRS blocks over HTTP/1.1 and HTTP/2", flush=True)
 
 
+def attribution():
+    config = hashlib.sha256((ROOT / "demo/sites.toml").read_bytes()).hexdigest()
+    curl("/allowed")
+    curl("/", "-H", "Content-Type: application/json", "-d", PAYLOAD)
+    state = json.loads(fetch("v1/sites/shop"))
+    assert state["generation"] == config[:16]
+    change = {"expected_revision": state["revision"], "policy": state["policy"]}
+    revision = json.loads(fetch("v1/sites/shop", "PUT", change, "admin"))["revision"]
+    eventually(lambda: json.loads(fetch("v1/sites/shop"))["agent_revision"] == revision)
+    curl("/allowed")
+    eventually(lambda: len(events("action=allowed")) == 2)
+    new, old = events("action=allowed")
+    assert (old["revision"], new["revision"]) == (state["revision"], revision)
+    # CRS refused this one before the policy check, so no revision took part.
+    [refused] = events("reason=inspection")
+    assert refused["revision"] is None
+    [stopped, *_] = events("reason=response")
+    assert stopped["revision"] == state["revision"]
+    for event in (new, old, refused, stopped):
+        assert event["generation"] == config[:16]
+        assert re.fullmatch(
+            r"nginx [\d.]+, ModSecurity [\d.]+, CRS [\d.]+", event["engine"]
+        ), event["engine"]
+    sql(
+        "INSERT INTO traffic(site,request_id,at,client,method,route,status,action,reason,ms)"
+        " VALUES('shop','before-upgrade',now(),'x','GET','pages',200,'observed','bots',1)"
+    )
+    [earlier] = events("q=before-upgrade")
+    assert [earlier[key] for key in ("revision", "generation", "engine")] == [None] * 3
+    print("Events name the policy, configuration and engine that decided", flush=True)
+
+
 def run():
     response_blocks()
+    attribution()
 
 
 if __name__ == "__main__":

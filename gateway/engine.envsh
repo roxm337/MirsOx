@@ -1,0 +1,8 @@
+#!/bin/sh
+# Sourced by the image entrypoint before it fills in the templates. Read the versions from
+# the installed files, because an image tag can be reused. Never stop startup over this.
+waf_first() { sed -n "s#.*$1\\([0-9][0-9.]*[0-9]\\).*#\\1#p" | head -n 1; }
+waf_nginx=$(nginx -v 2>&1 | waf_first nginx/ || true)
+waf_modsecurity=$(echo /usr/local/modsecurity/lib/libmodsecurity.so.*.*.* | waf_first 'libmodsecurity[.]so[.]' || true)
+waf_crs=$(waf_first OWASP_CRS/ 2>/dev/null < /etc/modsecurity.d/owasp-crs/rules/REQUEST-901-INITIALIZATION.conf || true)
+export WAF_ENGINE="nginx ${waf_nginx:-?}, ModSecurity ${waf_modsecurity:-?}, CRS ${waf_crs:-?}"

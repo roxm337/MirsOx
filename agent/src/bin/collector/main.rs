@@ -93,6 +93,12 @@ struct Request {
     agent_us: Box<str>,
     duration: f64,
     time: f64,
+    #[serde(default)]
+    revision: Box<str>,
+    #[serde(default)]
+    generation: Box<str>,
+    #[serde(default)]
+    engine: Box<str>,
     #[serde(skip)]
     evidence: Option<Box<serde_json::Value>>,
 }
@@ -138,6 +144,23 @@ fn risk_record(raw: &str) -> Option<serde_json::Value> {
     Some(
         serde_json::json!({"score":score,"threshold":threshold,"signals":signals,"cleared":cleared==1}),
     )
+}
+
+// What decided the request. Empty fields, as sent by earlier gateways, stay unknown.
+fn revision(raw: &str) -> Option<i64> {
+    raw.parse().ok().filter(|n| *n > 0)
+}
+
+/// The first 16 characters identify a configuration and match the start of the full digest.
+fn generation(raw: &str) -> Option<String> {
+    let hex = raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    hex.then(|| raw[..16].to_owned())
+}
+
+fn engine(raw: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b',' | b'?');
+    ((1..=80).contains(&raw.len()) && raw != "unknown" && raw.bytes().all(plain))
+        .then(|| raw.to_owned())
 }
 
 fn known(s: &str) -> bool {
@@ -305,6 +328,13 @@ struct Batch {
     risks: Vec<Option<serde_json::Value>>,
     durations: Vec<i64>,
     countries: Vec<Option<String>>,
+    // Absent in batches buffered by earlier versions.
+    #[serde(default)]
+    revisions: Vec<Option<i64>>,
+    #[serde(default)]
+    generations: Vec<Option<String>>,
+    #[serde(default)]
+    engines: Vec<Option<String>>,
     // Raw addresses are used only on the live, in-memory path.
     #[serde(skip)]
     peers: Vec<IpAddr>,
@@ -330,11 +360,22 @@ impl Batch {
             risks: self.risks.split_off(mid),
             durations: self.durations.split_off(mid),
             countries: self.countries.split_off(mid),
+            revisions: self.revisions.split_off(mid),
+            generations: self.generations.split_off(mid),
+            engines: self.engines.split_off(mid),
             evidence: self.evidence.split_off(mid),
             // Addresses can be absent from a replayed batch.
             peers: self.peers.split_off(mid.min(self.peers.len())),
         };
         (self, tail)
+    }
+
+    fn complete(&mut self, n: usize) {
+        if self.revisions.is_empty() && self.generations.is_empty() && self.engines.is_empty() {
+            self.revisions.resize(n, None);
+            self.generations.resize(n, None);
+            self.engines.resize(n, None);
+        }
     }
 
     fn valid_lengths(&self, n: usize) -> bool {
@@ -354,6 +395,9 @@ impl Batch {
             self.risks.len(),
             self.durations.len(),
             self.countries.len(),
+            self.revisions.len(),
+            self.generations.len(),
+            self.engines.len(),
             self.evidence.len(),
         ]
         .iter()
@@ -387,6 +431,9 @@ impl Batch {
             agent_us,
             duration,
             time,
+            revision: policy_revision,
+            generation: configuration,
+            engine: versions,
             evidence,
         } = packet;
         let Some(site) = sites.get(site.as_ref()) else {
@@ -464,6 +511,9 @@ impl Batch {
             None
         };
         self.countries.push(country);
+        self.revisions.push(revision(&policy_revision));
+        self.generations.push(generation(&configuration));
+        self.engines.push(engine(&versions));
         self.peers.push(ip);
     }
 
@@ -490,6 +540,9 @@ impl Batch {
                     &self.risks,
                     &self.sent,
                     &self.countries,
+                    &self.revisions,
+                    &self.generations,
+                    &self.engines,
                 ],
             )
             .await?;
@@ -925,6 +978,24 @@ mod tests {
             "1.0.0.0.20.extra",
         ] {
             assert!(risk_record(raw).is_none());
+        }
+    }
+
+    #[test]
+    fn decisions_name_their_configuration() {
+        assert_eq!(revision("12"), Some(12));
+        assert_eq!(generation(&"ab".repeat(32)).unwrap(), "ab".repeat(8));
+        let versions = "nginx 1.30.9, ModSecurity 3.0.19, CRS 4.25.3";
+        assert_eq!(engine(versions).unwrap(), versions);
+        // Anything unexpected stays unknown.
+        for raw in ["", "-", "0", "-1", "1x"] {
+            assert_eq!(revision(raw), None);
+        }
+        for raw in ["", "ab", &"AB".repeat(32), &"g".repeat(64)] {
+            assert_eq!(generation(raw), None);
+        }
+        for raw in ["", "unknown", "<b>", &"a".repeat(81)] {
+            assert_eq!(engine(raw), None);
         }
     }
 

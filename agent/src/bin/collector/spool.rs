@@ -385,7 +385,10 @@ impl Spool {
             }
             if let Some(mut batch) =
                 decode(&data, entry.path.extension().is_some_and(|ext| ext == "gz"))
-                && batch.valid_lengths(entry.count as usize)
+                && {
+                    batch.complete(entry.count as usize);
+                    batch.valid_lengths(entry.count as usize)
+                }
             {
                 batch.peers = entry.peers.clone();
                 return Ok(Some(batch));
@@ -420,6 +423,9 @@ mod tests {
             crawlers: vec![None],
             risks: vec![None],
             countries: vec![None],
+            revisions: vec![Some(3)],
+            generations: vec![Some("0123456789abcdef".into())],
+            engines: vec![None],
             evidence: vec![None],
         }
     }
@@ -427,7 +433,12 @@ mod tests {
     #[test]
     fn mixed_formats_survive_restart_and_remain_ordered() {
         let dir = tempfile::tempdir().unwrap();
-        let old = serde_json::to_vec(&event("old")).unwrap();
+        // Version 0.1.2 did not record the configuration.
+        let mut old = serde_json::to_value(event("old")).unwrap();
+        for key in ["revisions", "generations", "engines"] {
+            old.as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let old = serde_json::to_vec(&old).unwrap();
         fs::write(dir.path().join("00000000000000000001-1.batch"), &old).unwrap();
         let mut spool = Spool::open(dir.path()).unwrap();
         spool.push(&event("new"));
@@ -441,8 +452,10 @@ mod tests {
         drop(spool);
         let mut spool = Spool::open(dir.path()).unwrap();
         assert_eq!(spool.status.bytes, disk);
-        for id in ["old", "new"] {
-            assert_eq!(spool.front().unwrap().unwrap().ids, [id]);
+        for (id, revision) in [("old", None), ("new", Some(3))] {
+            let batch = spool.front().unwrap().unwrap();
+            assert_eq!(batch.ids, [id]);
+            assert_eq!(batch.revisions, [revision]);
             spool.remove(0).unwrap();
         }
         assert_eq!(spool.status.bytes, 0);

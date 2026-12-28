@@ -379,6 +379,17 @@ async function investigate(reference) {
   );
 }
 
+function decidedBy(e) {
+  const current = e.generation === snapshot?.generation;
+  return `<section class="crsEvidence"><h3>Decided by</h3>
+    ${
+      e.revision
+        ? `<div class="row"><span class="muted">Policy revision</span><button class="link" data-version="${h(e.revision)}">Revision ${h(e.revision)}${snapshot && e.revision === snapshot.revision ? " · current" : ""}</button></div>`
+        : pair("Policy revision", e.generation ? "Not used · refused before the policy check" : "Unknown")
+    }
+    ${pair("Configuration", e.generation ? e.generation + (current ? " · current" : " · earlier") : "Unknown")}
+    ${pair("Gateway engine", e.engine || "Unknown")}</section>`;
+}
 function inspect(e) {
   const actions = `<div class="cluster actions">
  ${e.client ? `<button data-investigate="${h(e.client)}">Investigate client</button><button data-client="${h(e.client)}">Related requests</button>` : ""}
@@ -389,7 +400,7 @@ function inspect(e) {
  ${
    e.at
      ? `<div class="bar">${badge(e.action)}<span>${stamp(e.at)}</span></div>
- <div>${pair("Site", site.host)}${pair("Route", e.method + " " + routeName(e.route))}${pair("Reason", reasons[e.reason])}${e.rule_id ? pair("Firewall rule", e.rule_id) : ""}${e.bot_source ? pair("Published crawler IP list", e.bot_source) : e.reason === "bots" ? pair("Crawler IP list", "No confirmed match") : ""}${e.country ? pair("Recorded country", countryName(e.country)) : ""}${pair("HTTP status", e.status)}${pair("Duration", e.ms + " ms")}${pair("Client reference", e.client)}${e.address ? pair("Peer IP", e.address) : ""}${pair("Request ID", e.request_id)}</div>${riskEvidence(e)}${crsEvidence(e)}${actions}`
+ <div>${pair("Site", site.host)}${pair("Route", e.method + " " + routeName(e.route))}${pair("Reason", reasons[e.reason])}${e.rule_id ? pair("Firewall rule", e.rule_id) : ""}${e.bot_source ? pair("Published crawler IP list", e.bot_source) : e.reason === "bots" ? pair("Crawler IP list", "No confirmed match") : ""}${e.country ? pair("Recorded country", countryName(e.country)) : ""}${pair("HTTP status", e.status)}${pair("Duration", e.ms + " ms")}${pair("Client reference", e.client)}${e.address ? pair("Peer IP", e.address) : ""}${pair("Request ID", e.request_id)}</div>${decidedBy(e)}${riskEvidence(e)}${crsEvidence(e)}${actions}`
      : pair("Expired request", e.request_id)
  }
  ${operator ? incidentForm(e) : e.state ? `<p>${h(e.note)}</p>` : ""}</div>`,
@@ -1509,6 +1520,8 @@ async function exportEvents() {
     "reason",
     "status",
     "ms",
+    "revision",
+    "generation",
   ];
   if (site.geo?.dbip_country) {
     keys.push("country_source");

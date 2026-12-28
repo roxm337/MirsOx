@@ -149,6 +149,8 @@ services:
     networks: [edge, catalog, forum]
     ports: ["127.0.0.1:${WAF_TLS_PORT:-18443}:8443"]
     environment:
+      # engine.envsh replaces this with the versions installed in the image.
+      WAF_ENGINE: unknown
       ACCESSLOG: /dev/null
       # The image adds its own error log, which would print client addresses and URLs.
       ERRORLOG: /dev/null
@@ -170,6 +172,7 @@ services:
     volumes:
       - ./gateway/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
       - ./gateway:/etc/waf:ro
+      - ./gateway/engine.envsh:/docker-entrypoint.d/05-engine.envsh:ro
       - ./.runtime/certs:/certs:ro
       - telemetry:/telemetry:ro
       - rendered:/rendered:ro
