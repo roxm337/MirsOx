@@ -179,6 +179,15 @@ upload = 1048577
 status = 413
 by = "gateway"
 
+# File contents are not inspected. The guide says so, and this shows it.
+[[case]]
+id = "upload-file-content"
+class = "upload"
+method = "POST"
+path = "/media"
+type = "multipart/form-data; boundary=x"
+body = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\n<script>alert(1)</script>\r\n--x--\r\n"
+
 # Languages
 
 [[case]]
@@ -377,6 +386,17 @@ by = "crs"
 rules = [942100]
 
 [[case]]
+id = "script-multipart"
+class = "injection"
+method = "POST"
+path = "/media"
+type = "multipart/form-data; boundary=x"
+body = "--x\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n<script>alert(1)</script>\r\n--x--\r\n"
+status = 403
+by = "crs"
+rules = [941100]
+
+[[case]]
 id = "script-query"
 class = "injection"
 path = "/?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
@@ -516,6 +536,46 @@ id = "ambiguous-path"
 class = "guard"
 site = ["shop", "community", "docs"]
 path = "/manual/a%2Fb"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-backslash"
+class = "guard"
+path = "/login%5Cx"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-double-encoding"
+class = "guard"
+path = "/login%252Fx"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-encoded-dots"
+class = "guard"
+path = "/login/%2E%2E/x"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-dots"
+class = "guard"
+path = "/login/../x"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-double-slash"
+class = "guard"
+path = "//login"
 check = "path"
 status = 400
 by = "gateway"

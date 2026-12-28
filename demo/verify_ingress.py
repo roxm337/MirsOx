@@ -207,6 +207,9 @@ class Matrix:
             user_agent_header=AGENT,
             additional_headers={"X-Mirsox-Case": case["id"]},
         ) as ws:
+            if case["status"] != 101:
+                # This should have been refused. Let the report say what happened.
+                return
             if not session:
                 assert await asyncio.wait_for(ws.recv(), 5) == "Welcome"
                 return
