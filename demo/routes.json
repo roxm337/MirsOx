@@ -129,7 +129,7 @@
       ],
       "origin": {
         "port": 8000,
-        "resolve": true,
+        "resolve": false,
         "service": "catalog",
         "tls": false
       },
@@ -193,7 +193,7 @@
       ],
       "origin": {
         "port": 8000,
-        "resolve": true,
+        "resolve": false,
         "service": "forum",
         "tls": false
       },
@@ -201,5 +201,5 @@
       "site": "community"
     }
   ],
-  "sites_conf_sha256": "5720ba8478af2bd6a18ff73a80fd3db98a653fa149d918c32aad2b165baa1fae"
+  "sites_conf_sha256": "36ddfbb95565dde8fd7b6a08889c46a50609cc0c37e5ef2a87b713b95dbc7856"
 }

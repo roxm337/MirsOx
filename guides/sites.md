@@ -50,7 +50,11 @@ ca = "wiki-ca.pem"
 | `tls` | HTTPS to the origin, on by default. Use plain HTTP only on a private network of one host. |
 | `tls_name` | The name the certificate must carry, also sent as SNI. It defaults to the service or DNS name. An origin with an IP address needs it. |
 | `ca` | A `.pem` file in `.runtime/certs` with the authorities to trust for this origin. It replaces the public CA bundle. Include the root. Never put a private key in it. |
-| `resolve` | On by default. The gateway asks DNS again every few seconds, so a redeployed container or a changed DNS record needs no restart. |
+| `resolve` | Ask DNS again every few seconds, so a changed address needs no restart. On by default for a name with a dot, off for a service name. |
+
+The gateway looks up a service name once, when it starts. After you redeploy that container, recreate the gateway, or set `resolve = true` to follow the container. With plain HTTP, do that only if you trust the DNS server of the host. While the container is down, Docker asks that server for the name, and the gateway sends visitor requests to any address in the answer. With HTTPS, the certificate check stops them.
+
+If a name has several addresses, the gateway uses them in turn. With `resolve` on, an address that accepts connections and never answers keeps its share of the requests until DNS drops it.
 
 The gateway refuses loopback, link-local, multicast and unspecified addresses, including cloud metadata addresses. It cannot check where a DNS name leads, so use names whose records you control.
 
@@ -61,7 +65,7 @@ docker compose exec gateway curl -sv -o /dev/null --cacert /certs/wiki-ca.pem \
   --connect-to wiki.example.com:8443:10.0.0.5:8443 https://wiki.example.com:8443/
 ```
 
-A name that you added with `extra_hosts` is not in DNS. Use the address itself instead, or set `resolve = false` to look the name up once at start. With `resolve = false`, an unknown name stops the gateway for every site.
+A name that you added with `extra_hosts` is not in DNS, so it needs `resolve` off. Set `resolve = false` if the name has a dot, or use the address itself. With `resolve` off, an unknown name stops the gateway for every site.
 
 ## Routes
 

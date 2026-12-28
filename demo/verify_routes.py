@@ -80,6 +80,11 @@ ORIGINS = """
 service = "fixture"
 port = 8000
 tls = false
+resolve = true
+[origins.hosts]
+service = "old-origin"
+port = 8000
+tls = false
 [origins.address]
 address = "{address}"
 port = 8443
@@ -166,7 +171,7 @@ bots = "observe"
 PROXY = 'client_ip = {header="X-Forwarded-For", trusted_proxies=["127.0.0.1/32"]}\n'
 REFUSED = ("wrong-name", "wrong-authority", "public-authority", "missing")
 SITES = {
-    **{name: site(name, name) for name in ("address", "name", *REFUSED)},
+    **{name: site(name, name) for name in ("address", "name", "hosts", *REFUSED)},
     "shop": site(
         "shop",
         routes={
@@ -232,28 +237,22 @@ class Stack:
             "volumes": shared,
             "networks": {"catalog": {"aliases": ["app.origin.test"]}, "edge": {}},
         }
-        override = folder / "routes.json"
-        override.write_text(
-            json.dumps(
-                {
-                    "services": {
-                        "bootstrap": {
-                            "volumes": [f"{self.config}:/config/sites.toml:ro"]
-                        },
-                        "gateway": {"volumes": [f"{self.certs}:/certs:ro"]},
-                        "fixture": origin,
-                        "spare": {
-                            **origin,
-                            "networks": ["catalog"],
-                            "profiles": ["spare"],
-                        },
-                    },
-                    "networks": {"edge": {"enable_ipv6": True}},
-                }
-            )
-        )
-        COMPOSE_FILES.extend(["-f", str(override)])
+        self.services = {
+            "bootstrap": {"volumes": [f"{self.config}:/config/sites.toml:ro"]},
+            "gateway": {"volumes": [f"{self.certs}:/certs:ro"]},
+            "fixture": origin,
+            "spare": {**origin, "networks": ["catalog"], "profiles": ["spare"]},
+        }
+        self.override = folder / "routes.json"
+        self.write_override()
+        COMPOSE_FILES.extend(["-f", str(self.override)])
         folder.chmod(0o755)
+
+    def write_override(self):
+        networks = {"edge": {"enable_ipv6": True}}
+        self.override.write_text(
+            json.dumps({"services": self.services, "networks": networks})
+        )
 
     def issue_all(self):
         issue(self.certs, "root")
@@ -286,6 +285,9 @@ class Stack:
     def start(self):
         compose("up", "--no-build", "-d", "--wait", "--wait-timeout", "90", "fixture")
         self.configure(self.address())
+        # A name that only the hosts file knows, not DNS.
+        self.services["gateway"]["extra_hosts"] = [f"old-origin:{self.address()}"]
+        self.write_override()
         self.apply()
 
     def apply(self, *options):
@@ -357,6 +359,7 @@ def origins(stack):
         eventually(lambda name=name: stack.visit(name)[0] == 200)
         reply = json.loads(stack.visit(name)[1], strict=False)
         assert reply["sni"] == "app.origin.test" and reply["address"] == first, reply
+    assert stack.visit("hosts")[0] == 200
     for name in REFUSED:
         assert stack.visit(name, body="{}")[0] == 502, name
         assert not stack.seen(name), name

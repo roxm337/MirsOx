@@ -121,7 +121,7 @@
       "origin": {
         "ca": "system",
         "port": 8443,
-        "resolve": true,
+        "resolve": false,
         "service": "origin",
         "tls": true,
         "tls_name": "origin"
@@ -130,5 +130,5 @@
       "site": "shop"
     }
   ],
-  "sites_conf_sha256": "75e5d6e4e01a11a6dc155ca0ff6ca7542b0f86d3896d04470e31dd6a2740f079"
+  "sites_conf_sha256": "706d3773a8f9177fa7a99680e4c7c9657cabbdc7b8ac22e70775de05e07e6de2"
 }

@@ -3,7 +3,7 @@ use mirsox_agent::ServiceError;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const SYSTEM_CA: &str = "/etc/ssl/certs/ca-certificates.crt";
 
@@ -20,9 +20,9 @@ pub struct Origin {
     tls_name: Option<String>,
     /// A PEM file in the certificate directory. It replaces the public CA bundle.
     pub ca: Option<String>,
-    /// Ask DNS again while running. Names from `extra_hosts` are not in DNS.
-    #[serde(default = "enabled")]
-    resolve: bool,
+    /// Ask DNS again while running. By default only for a name with a dot. Docker forwards
+    /// the name of a stopped container to public DNS, and `extra_hosts` is not in DNS.
+    resolve: Option<bool>,
 }
 fn enabled() -> bool {
     true
@@ -34,7 +34,7 @@ fn forbidden(ip: IpAddr) -> bool {
     const METADATA: [IpAddr; 3] = [
         IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
         IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
-        IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
     ];
     ip != ip.to_canonical()
         || ip.is_loopback()
@@ -49,6 +49,10 @@ fn forbidden(ip: IpAddr) -> bool {
 impl Origin {
     fn address(&self) -> Option<IpAddr> {
         self.service.parse().ok()
+    }
+
+    fn follows_dns(&self) -> bool {
+        self.address().is_none() && self.resolve.unwrap_or(self.service.contains('.'))
     }
 
     pub fn tls_name(&self) -> &str {
@@ -98,7 +102,7 @@ impl Origin {
             Some(ip) => format!("{ip}:{}", self.port),
             // Otherwise one slow answer would take the whole site offline for ten seconds.
             // nginx makes that exception for a lone server only without `resolve`.
-            None if self.resolve => {
+            None if self.follows_dns() => {
                 format!("{}:{} resolve max_fails=0", self.service, self.port)
             }
             None => format!("{}:{}", self.service, self.port),
@@ -115,7 +119,7 @@ impl Origin {
     pub fn describe(&self) -> Value {
         let mut value = json!({
             "service":self.service, "port":self.port, "tls":self.tls,
-            "resolve":self.resolve && self.address().is_none(),
+            "resolve":self.follows_dns(),
         });
         if self.tls {
             value["tls_name"] = json!(self.tls_name());
@@ -138,9 +142,9 @@ mod tests {
     #[test]
     fn names_and_addresses() {
         for (address, server) in [
-            ("wordpress", "wordpress:443 resolve max_fails=0"),
-            ("my_app", "my_app:443 resolve max_fails=0"),
-            ("app-", "app-:443 resolve max_fails=0"),
+            ("wordpress", "wordpress:443"),
+            ("my_app", "my_app:443"),
+            ("app-", "app-:443"),
             (
                 "wp.internal.example.com",
                 "wp.internal.example.com:443 resolve max_fails=0",
@@ -222,9 +226,19 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_name_is_resolved_at_start_only() {
-        let fixed = origin("service='app'\nport=443\nresolve=false").unwrap();
-        assert_eq!(fixed.server(), "app:443");
-        assert_eq!(fixed.describe()["resolve"], false);
+    fn only_names_with_a_dot_follow_dns_by_default() {
+        let follows = |raw: &str| {
+            let origin = origin(&format!("{raw}\nport=443\ntls_name='a.test'")).unwrap();
+            assert_eq!(
+                origin.server().ends_with(" resolve max_fails=0"),
+                origin.follows_dns()
+            );
+            origin.describe()["resolve"] == true
+        };
+        assert!(!follows("service='app'"));
+        assert!(follows("service='app'\nresolve=true"));
+        assert!(follows("address='app.example.com'"));
+        assert!(!follows("address='app.example.com'\nresolve=false"));
+        assert!(!follows("address='10.0.0.5'\nresolve=true"));
     }
 }
