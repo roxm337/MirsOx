@@ -347,6 +347,30 @@ def database_outage():
     print("Database outage and full buffer are reported without PostgreSQL", flush=True)
 
 
+def enforcement_failures():
+    for service, condition in (
+        ("cache", "ban_store"),
+        ("limits", "quota_store"),
+        ("agent", "gateway"),
+    ):
+        before = len(events("action=error"))
+        compose("stop", "-t", "2", service)
+        assert curl("/") == 503, service
+        eventually(lambda n=before: len(events("action=error")) == n + 1)
+        assert events("action=error")[0]["reason"] == "unavailable", service
+        eventually(lambda c=condition: warned(c), 40)
+        assert metric("waf_gateway_ready") == 0, service
+        restart(service)
+        eventually(lambda: curl("/") == 200, 10)
+    stored = sql("SELECT count(*) FROM traffic WHERE action='allowed'")
+    compose("stop", "-t", "2", "control")
+    assert curl("/") == 200 and curl("/", agent="ExampleBot") == 403
+    count = "SELECT count(*) FROM traffic WHERE action='allowed'"
+    eventually(lambda: int(sql(count)) == int(stored) + 1)
+    restart("control")
+    print("Failures of the enforcement path refuse requests and warn", flush=True)
+
+
 def health_checks():
     for service in ("agent", "control", "collector"):
         raw("exec", "-T", service, "healthcheck", service)
@@ -374,6 +398,7 @@ def run():
     privacy()
     quota_store()
     database_outage()
+    enforcement_failures()
     health_checks()
 
 

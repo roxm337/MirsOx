@@ -33,7 +33,7 @@ The gateway checks site identity and path constraints before forwarding. The lon
 | Internal check | Gateway issues an internal subrequest to the policy agent with selected metadata and no request body | Never |
 | Verification | Gateway restricts the browser endpoint to POST with a burst limit and 1 KiB limit. Agent validates the ticket. | Never |
 | Error handlers | Gateway handles refusal, challenge, quota or unavailability locally | Never from the handler |
-| Private health | Loopback readiness checks the agent generation. Other paths return 404. | Never |
+| Private health | Loopback readiness checks the agent generation. A loopback status page returns nginx's request counter. Other paths return 404. | Never |
 
 ## Review before deployment
 
@@ -84,7 +84,7 @@ docker compose up --no-build --wait
 docker compose port gateway 8443
 ```
 
-Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
+Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI, which intentionally has no decision log line and no event. These markers do not change the anomaly score.
 
 After requests finish and WebSockets close, capture a snapshot before stopping the disposable stack.
 
