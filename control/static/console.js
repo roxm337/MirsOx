@@ -1718,7 +1718,11 @@ document.addEventListener("submit", (event) => {
           "PUT",
           { ...data, expected_revision: Number(data.expected_revision) },
           "Incident saved.",
-        );
+        ).catch((err) => {
+          // Reload the list behind the drawer, so that reopening shows the saved version.
+          refresh();
+          throw err;
+        });
         break;
       case "ban":
         await save(
