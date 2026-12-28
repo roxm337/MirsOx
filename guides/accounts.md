@@ -43,7 +43,7 @@ Keep device clocks synchronized. Only the current [TOTP](https://www.rfc-editor.
 
 The console keeps its bearer credential in page memory. Named sessions expire after one hour. **Sign out** revokes the session on the server. Closing or refreshing the page loses the local credential but leaves the session valid until expiry. PostgreSQL stores Argon2id password hashes, session digests and retrievable authenticator keys. Protect the database and backups accordingly.
 
-Session checks and sign-ins use their own database connections. Slow traffic queries do not delay them.
+Sign-ins, sign-outs and session checks use their own database connections. Slow traffic queries do not delay them.
 
 ## Recover a lost password or authenticator
 

@@ -44,7 +44,7 @@ IPv6 quotas group by /64. Quotas retain their keys across policy edits. A longer
 
 The Rust control service serves the console and API with Axum.
 
-Reads share up to six PostgreSQL connections. Viewer requests can use at most four of them, and each read query stops after ten seconds. Policy publication, bans and other operator writes use two separate connections. Sign-ins and the session check on each named request use two more. Slow reads cannot hold up either group.
+Reads share up to six PostgreSQL connections. Viewer requests can use at most four of them, and each read query stops after ten seconds. Policy publication, bans and other operator writes use two separate connections. Sign-ins, sign-outs and the session check on each named request use two more. Slow reads cannot hold up either group.
 
 The service stores immutable policy revisions and publishes JSON by atomic rename to a local volume. The agent polls every 500 ms. A heartbeat reports the loaded revision every two seconds with a ten-second expiry. Policy publication can precede enforcement. Check the applied revision.
 

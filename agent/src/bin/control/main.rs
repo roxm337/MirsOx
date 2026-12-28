@@ -172,6 +172,9 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         .get::<axum::extract::OriginalUri>()
         .map_or(req.uri(), |u| &u.0)
         .path();
+    // These routes use no read connection. Waiting for one would block console sign-ins
+    // and leave a session open after its owner tried to sign out.
+    let reads = !matches!(path, "/v1/session" | "/v1/sites");
     if path != "/" && !path.starts_with("/assets/") && path != "/v1/login" {
         let supplied = req
             .headers()
@@ -189,7 +192,7 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         }
         actor = identity.name.clone();
         req.extensions_mut().insert(identity);
-        if !operator {
+        if !operator && reads {
             match tokio::time::timeout(WAIT, app.0.viewers.clone().acquire_owned()).await {
                 Ok(Ok(permit)) => slot = Some(permit),
                 _ => return BUSY.into_response(),

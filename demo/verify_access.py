@@ -344,12 +344,16 @@ def check_activity(console, owner):
 def check_saturated_reads(console, owner):
     """Slow traffic queries fill the read pool. A named operator must still get work done."""
     second = create("standby", "shop:operator")
+    watcher = console.login(create("watcher", "shop:viewer"))
     state = console("sites/shop", owner["token"])
+    # The code is used later, so take it early in its 30-second step.
+    eventually(lambda: time.time() % 30 < 12, 25)
     login_code = code(second["key"])
     with locked("traffic", 8) as lock:
-        for _ in range(8):
+        # Viewers hold all of their connections, and operator reads hold the rest.
+        for token in [watcher] * 4 + [owner["token"]] * 4:
             try:
-                console.send("v1/sites/shop/events", owner["token"], timeout=0.1)
+                console.send("v1/sites/shop/events", token, timeout=0.1)
                 raise AssertionError("The read was expected to stall")
             except TimeoutError:
                 pass
@@ -360,11 +364,19 @@ def check_saturated_reads(console, owner):
         console("sites/shop/bans/192.0.2.77", owner["token"], "DELETE", expected=204)
         update = {"expected_revision": state["revision"], "policy": state["policy"]}
         console("sites/shop", owner["token"], "PUT", update)
-        console("session", console.login(second, code=login_code))
+        # The console loads both routes after a sign-in. Signing out must work too.
+        token = console.login(second, code=login_code)
+        console("session", token)
+        assert [s["id"] for s in console("sites", token)] == ["shop"]
+        console("session", token, "DELETE", expected=204)
+        console("session", token, expected=401)
         elapsed = time.monotonic() - start
         assert waiting() >= 6 and lock.poll() is None, "The reads ended early"
         assert elapsed < 2.5, elapsed
-    print("Named sign-in, bans and publication during stalled reads passed", flush=True)
+    print(
+        "Named sign-in, sign-out, bans and publication in stalled reads passed",
+        flush=True,
+    )
 
 
 def check_incidents(console, owner):
