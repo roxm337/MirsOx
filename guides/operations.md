@@ -51,9 +51,9 @@ scrape_configs:
 
 **If you scrape with the viewer token today,** switch to this credential first and check that the target is up. Then [turn off shared tokens](accounts.md#turn-off-shared-tokens). The viewer token also opens the console, and it stops working at that point.
 
-A Prometheus container on another network reaches the console through a hostname. Add that name to [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer). Keep the management listener private.
+The console is published only on the server's loopback address, so a Prometheus container must join the `mirsox_management` network. Set its target to `control:8000`, add `control` to [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer) and recreate the control service. Keep the management listener private.
 
-**Change the token** without missing a scrape. The file can hold two tokens, one per line. Changes take effect without a restart.
+**Change the token** without missing a scrape. The file can hold two tokens, one per line. Changes take effect without a restart. Each token needs at least 32 characters and must differ from the shared tokens. Otherwise the control service refuses to start the next time.
 
 ```sh
 cd .runtime/metrics

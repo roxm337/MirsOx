@@ -32,12 +32,12 @@ A missing, unknown or expired token gets a 401. A valid token without the requir
 
 ## Site routes
 
-Each path starts with `/v1/sites/{id}`. Operators can use every route.
+The first two rows give the whole path. Every other path starts with `/v1/sites/{id}`. Operators can use every route on their sites.
 
 | Method and path | Who | Purpose |
 | --- | --- | --- |
-| GET / | Viewer | Read current policy, desired revision and agent heartbeat |
-| PUT / | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs. |
+| GET /v1/sites/{id} | Viewer | Read current policy, desired revision and agent heartbeat |
+| PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs. |
 | GET /revisions | Viewer | List the last 50 revision numbers and publication times |
 | GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration |
 | PUT /profile | Operator | Set the display `name` and `team`. Send the current profile `revision`. Conflicting edits return 409. |

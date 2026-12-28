@@ -62,7 +62,7 @@ If the owner was the only account, run `account enroll` again after removing it.
 
 Failed sign-ins share one entry per account, reason and hour, with a count and the time of the latest attempt. The reason separates a wrong password from **Correct password, wrong code**, which can mean that someone knows the password. A name that matches no account is counted but never stored, because people sometimes type a password into the name field.
 
-The log does not record source addresses, because the service sees only Docker's network. It also does not record the use of shared tokens, which belong to nobody.
+The log does not record source addresses, because the service sees only Docker's network. It also does not record the use of shared tokens, which belong to nobody. Sign-ins that cannot succeed are refused without an entry. Examples are a name with capital letters, a code that is not six digits, and attempts turned away with a 429 because two password checks were already running.
 
 ## Turn off shared tokens
 
