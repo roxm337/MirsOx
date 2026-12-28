@@ -386,7 +386,7 @@ function decidedBy(e) {
     ${
       e.revision
         ? `<div class="row"><span class="muted">Policy revision</span><button class="link" data-version="${h(e.revision)}">Revision ${h(e.revision)}${snapshot && e.revision === snapshot.revision ? " · current" : ""}</button></div>`
-        : pair("Policy revision", e.generation ? "Not used · refused before the policy check" : "Unknown")
+        : pair("Policy revision", e.generation ? "None · no policy check was completed" : "Unknown")
     }
     ${pair("Configuration", e.generation ? e.generation + (current ? " · current" : " · earlier") : "Unknown")}
     ${pair("Gateway engine", e.engine || "Unknown")}</section>`;

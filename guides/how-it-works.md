@@ -78,7 +78,7 @@ Run `uv run --frozen python demo/verify_privileges.py` to exercise permission bo
 
 The gateway sends structured access metadata, nginx request errors and transient ModSecurity connector diagnostics to the Rust collector over a private [nginx syslog socket](https://nginx.org/en/docs/syslog.html). Errors and diagnostics can contain sensitive request fragments. Restrict access to the telemetry volume. The collector parses them in memory and discards the original text before queuing events. It never writes the diagnostic text, URI, query, matched values, cookies, authorization headers or body to the database or to a log. ModSecurity file auditing remains off.
 
-Each event names what decided it: the policy revision, the configuration generation and the versions of nginx, ModSecurity and CRS in the gateway. The generation is the start of the SHA-256 digest of `demo/sites.toml`. A request that the gateway or CRS refused before the policy check has no revision. Events from before version 0.2 show these fields as unknown.
+Each event names what decided it: the policy revision, the configuration generation and the versions of nginx, ModSecurity and CRS in the gateway. The generation is the start of the SHA-256 digest of `demo/sites.toml`. A request that the gateway or CRS refused before the policy check, or that the agent did not answer, has no revision. Events from before version 0.2 show these fields as unknown.
 
 A request to the verification endpoint leaves no event. The gateway sends only its ID, so the collector can release its CRS evidence and count the request.
 
