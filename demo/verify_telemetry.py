@@ -76,6 +76,15 @@ def resources():
     return json.loads(fetch("v1/resources"))
 
 
+def restart(service):
+    # Compose would run bootstrap again.
+    subprocess.run(
+        ["docker", "restart", "--time", "5", compose("ps", "-aq", service)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+
 def metric(name):
     """The value of one metric line, labels included, or None if it is absent."""
     for line in fetch("metrics").splitlines():
@@ -240,11 +249,7 @@ def coverage():
     for _ in range(12):
         assert curl("/unrecorded") == 200
     eventually(lambda: warned("collector"), 40)
-    subprocess.run(
-        ["docker", "start", compose("ps", "-aq", "collector")],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
+    restart("collector")
     eventually(lambda: metric("waf_records_missing_total") == 12, 40)
     [gap] = resources()["collection"]["gaps"]
     assert gap["cause"] == "not_received" and gap["events"] == 12, gap
@@ -284,11 +289,12 @@ def quota_store():
     eventually(lambda: metric(evicted))
     eventually(lambda: warned("quota_evictions"))
     assert metric('waf_redis_evicted_keys_total{store="cache"}') == 0
+    assert [curl("/login") for _ in range(4)] == [200, 200, 200, 429]
     started = metric('waf_redis_start_time_seconds{store="limits"}')
     compose("restart", "-t", "2", "limits")
     eventually(lambda: warned("quota_reset"))
     assert metric('waf_redis_start_time_seconds{store="limits"}') > started
-    assert curl("/") == 200
+    assert curl("/login") == 200
     stages = 'waf_stage_duration_seconds_count{stage="redis_limits"}'
     eventually(lambda: metric(stages))
     print("Quota store evictions and restarts are visible on their own", flush=True)
@@ -308,6 +314,7 @@ def database_outage():
     assert metric("waf_event_buffer_oldest_age_seconds") >= 5
     logs = compose("logs", "--no-log-prefix", "control")
     assert "Warning: PostgreSQL does not answer" in logs
+    assert resources()["collector"]["gateway"]["request"]["count"]
     # The receiver is a closed port. The attempt shows that no database was needed.
     eventually(lambda: "Delivery failed for a system warning" in raw("logs", "control"))
 
@@ -318,11 +325,7 @@ def database_outage():
         " i=$((i+1)); n=$((n+1)); done"
     )
     raw("exec", "-T", "collector", "sh", "-ec", copies)
-    subprocess.run(
-        ["docker", "restart", "--time", "5", compose("ps", "-q", "collector")],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
+    restart("collector")
     eventually(lambda: (resources()["buffer"] or {}).get("files") == 4096)
     eventually(lambda: warned("buffer"), 40)
     # Replace the workers. Each loses its first record after the collector restarts.
@@ -330,7 +333,11 @@ def database_outage():
     eventually(lambda: curl("/too-much") == 200 and resources()["buffer"]["dropped"])
     gap = resources()["collection"]["gaps"][-1]
     assert (gap["cause"], gap["sites"]) == ("buffer_full", ["shop"]), gap
-    compose("start", "db")
+    # Restarted without a database, control waits for it and still warns.
+    restart("control")
+    message = "Warning: PostgreSQL does not answer"
+    eventually(lambda: raw("logs", "control").count(message) == 2, 60)
+    restart("db")
     eventually(lambda: resources()["buffer"]["pending"] == 0, 90)
     assert metric('waf_records_discarded_total{cause="duplicate"}') > 3000
     eventually(lambda: not warned("postgres") and not warned("buffer"), 40)

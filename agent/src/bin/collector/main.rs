@@ -933,11 +933,14 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         let stopping = stop.is_some() && drained;
         let now = Instant::now();
         if now >= heartbeat || stopping {
+            let mut sample = meter.sample();
+            sample.gateway = Some(health.gateway.clone());
             {
                 let mut spool = spool.lock().unwrap();
                 let gaps = std::mem::take(&mut spool.collection.gaps);
                 spool.collection = Collection {
                     gaps,
+                    sample: Some(sample.clone()),
                     ..health.collection(&totals)
                 };
                 spool.publish();
@@ -945,8 +948,6 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
             if stopping {
                 return Ok(());
             }
-            let mut sample = meter.sample();
-            sample.gateway = Some(health.gateway.clone());
             beats.send_replace(Some(Beat {
                 probe: health.probe,
                 ready: health.ready,

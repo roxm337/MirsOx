@@ -13,10 +13,9 @@ const LIMIT: Duration = Duration::from_secs(2);
 const STALE: u64 = 10;
 
 fn answers(mut stream: impl Read + Write, path: &str) -> io::Result<()> {
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )?;
+    // One write, so that the server never sees part of a request.
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
     let mut status = [0; 12];
     stream.read_exact(&mut status)?;
     if status.starts_with(b"HTTP/1.1 2") {

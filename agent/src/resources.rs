@@ -187,6 +187,9 @@ pub struct Collection {
     /// Requests refused by CRS inspection and stored without the rule that refused them.
     pub evidence_missing: u64,
     pub gateway_errors: u64,
+    /// The heartbeat sample, for when PostgreSQL cannot carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<Sample>,
     pub gaps: Vec<Gap>,
 }
 

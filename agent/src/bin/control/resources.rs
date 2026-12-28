@@ -212,7 +212,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         .unwrap_or_default();
     let measured = now();
     // This status must remain visible while PostgreSQL is offline.
-    let (buffer, collection) = collector_status()
+    let (buffer, mut collection) = collector_status()
         .await
         .filter(|s| {
             measured
@@ -221,6 +221,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         })
         .map(|s| (Some(s.buffer), s.collection))
         .unwrap_or_default();
+    let direct = collection.as_mut().and_then(|c| c.sample.take());
     let store = cache_stats.as_ref();
     let value = Snapshot {
         buffer,
@@ -233,7 +234,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         limits: limits.ok().and_then(Result::ok),
         control: fresh(Some(monitor.control.borrow().clone()), measured),
         agent: fresh(agent, measured),
-        collector: fresh(collector, measured),
+        collector: fresh(collector.or(direct), measured),
         pool_busy: pool.size.saturating_sub(pool.available),
         pool_waiting: pool.waiting,
         pool_max: pool.max_size,
