@@ -546,9 +546,11 @@ user-agent = Mozilla/5.0
     unknown = exchange(value="1.2.3")
     attack = exchange("?q=%3Cscript%3Ealert(1)%3C/script%3E")
     assert unknown == attack and attack[0] == 403, (unknown, attack)
-    recorded = stack.recorded("windows", "reason=inspection", {"status": 403})
+    # This record has no route. The body checks left another one, with a route.
+    query = "reason=inspection&route=-"
+    recorded = stack.recorded("windows", query, {"status": 403})
     assert len(recorded) == 1 and recorded[0]["crs"]["blocking_rule"] == 949110
-    assert recorded[0]["crs_strikes"] == 1 and recorded[0]["method"] == "POST"
+    assert recorded[0]["crs_strikes"] == 2 and recorded[0]["method"] == "POST"
     peer = recorded[0]["address"]
     stack.api("windows/bans", {"address": peer, "seconds": 60})
     assert exchange() == unknown
