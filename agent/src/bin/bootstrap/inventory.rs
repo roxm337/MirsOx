@@ -24,12 +24,16 @@ pub fn manifest(generation: &str, nginx: &str, sites: Vec<Value>) -> Value {
 }
 
 pub fn binding(site: &Site, origin: &Origin, parameters: bool, locations: Vec<Value>) -> Value {
-    json!({
+    let mut value = json!({
         "site":site.id, "host":site.host,
         "origin":origin.describe(),
         "client_identity":if site.client_ip.is_some() {"trusted_proxy"} else {"peer"},
         "path_parameters":parameters,
         "checks":["sni","host","path"],
         "locations":locations
-    })
+    });
+    if !site.paths.is_default() {
+        value["paths"] = json!(site.paths);
+    }
+    value
 }

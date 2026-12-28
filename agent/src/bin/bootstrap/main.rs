@@ -1,10 +1,11 @@
 //! One-shot startup. Only the volume ownership step needs root.
 mod inventory;
+mod locations;
 mod origin;
 mod preflight;
 use mirsox_agent::{
     ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
-    publish, snapshot, validate,
+    paths::Paths, publish, snapshot, validate,
 };
 use origin::Origin;
 use regex::Regex;
@@ -39,6 +40,8 @@ struct Registration {
     /// `/admin;x` reach `/admin` without matching its rules or route limits.
     #[serde(default)]
     path_parameters: bool,
+    #[serde(default)]
+    paths: Paths,
 }
 
 struct Plan {
@@ -84,6 +87,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
             client_ip: entry.client_ip,
             crs_bans: entry.crs_bans,
             geo,
+            paths: entry.paths,
         };
         if site.crs_bans.as_ref().is_some_and(|b| !b.valid()) {
             return Err("Invalid CRS ban threshold or duration".into());
@@ -113,6 +117,9 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
                 return Err("Invalid or duplicate route ID or path".into());
             }
         }
+        site.paths
+            .check(site.routes.iter().map(|route| route.path.as_str()))
+            .map_err(|error| format!("Site {}: {error}", site.id))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -182,36 +189,35 @@ fn server(
 ) -> (String, Value) {
     let mut records = Vec::new();
     let mut locations = String::new();
-    for route in &site.routes {
-        let path = route.path.trim_end_matches('/');
-        let mut add = |pattern: &str, class: &str| {
-            records.push(serde_json::json!({
-                "match":pattern, "class":class, "route":route.id,
-                "owner":"gateway", "action":"forward", "websocket_handshake":route.websocket,
-                "checks":["burst","connections","crs","agent"]
-            }));
+    for location in locations::locations(site) {
+        records.push(location.describe());
+        let Some(route) = location.route else {
             locations.push_str(&format!(
-                include_str!("route.conf"),
-                pattern = pattern,
-                route = route.id,
-                upgrade = if route.websocket { "$ws" } else { "\"\"" },
-                scheme = if origin.tls { "https" } else { "http" },
-                name = origin.tls_name(),
-                ca = origin.bundle(),
-                id = site.id
+                "    location {} {{ return 404; }}\n",
+                location.pattern
             ));
+            continue;
         };
-        if path.is_empty() {
-            add("/", "fallback");
-        } else {
-            add(&format!("= {path}"), "exact");
-            add(&format!("^~ {path}/"), "prefix");
-        }
+        locations.push_str(&format!(
+            include_str!("route.conf"),
+            pattern = location.pattern,
+            route = route.id,
+            upgrade = if route.websocket { "$ws" } else { "\"\"" },
+            scheme = if origin.tls { "https" } else { "http" },
+            name = origin.tls_name(),
+            ca = origin.bundle(),
+            id = site.id
+        ));
     }
-    if !site.routes.iter().any(|r| r.path == "/") {
-        records.push(serde_json::json!({"match":"/","class":"local_reject","owner":"gateway","action":"404"}));
-        locations.push_str("    location / { return 404; }\n");
-    }
+    // Paths hold no quotes, dollar signs or backslashes.
+    let paths = if site.paths.is_default() {
+        String::new()
+    } else {
+        format!(
+            "proxy_set_header X-Waf-Paths '{}';",
+            serde_json::json!(site.paths)
+        )
+    };
     let config = format!(
         include_str!("site.conf"),
         server = origin.server(),
@@ -225,6 +231,7 @@ fn server(
         } else {
             "if ($path_parameters) { return 400; }"
         },
+        paths = paths,
         locations = locations
     );
     (
@@ -376,6 +383,46 @@ shop={requests=1,seconds=10}
         for path in ["/../cart", "/./cart", "/cart/..", "/cart.{", "/cart%2e"] {
             assert!(compile(&FIXTURE.replace("/cart/", path)).is_err(), "{path}");
         }
+    }
+    #[test]
+    fn equivalent_paths_share_a_route() {
+        let site = |paths: &str, routes: &str| {
+            let raw = FIXTURE
+                .replace("host=", &format!("paths={paths}\nhost="))
+                .replace(r#"[{id="shop",path="/cart/"}]"#, routes);
+            compile(&raw.replace("shop={", "cart={requests=1,seconds=10}\nshop={"))
+        };
+        let routes = r#"[{id="shop",path="/"},{id="cart",path="/cart"}]"#;
+        let plan = site(r#"{aliases={"/index.php"="/"}}"#, routes).unwrap();
+        for location in [
+            "location = /cart {",
+            "location ^~ /index.php/cart/ {\n        set $route_id cart;",
+            "location ^~ /index.php/ {\n        set $route_id shop;",
+            r#"X-Waf-Paths '{"aliases":{"/index.php":"/"},"ignore_case":false}';"#,
+        ] {
+            assert!(plan.nginx.contains(location), "{location}\n{}", plan.nginx);
+        }
+        let plan = site(r#"{ignore_case=true,aliases={"/index.php"="/"}}"#, routes).unwrap();
+        let order = [
+            r#"~* "^/index[.]php/cart(?:/|\z)" {"#,
+            r#"~* "^/index[.]php(?:/|\z)" {"#,
+            r#"~* "^/cart(?:/|\z)" {"#,
+            "location / {\n        set",
+        ]
+        .map(|pattern| plan.nginx.find(pattern).expect(pattern));
+        assert!(order.is_sorted());
+        // Without a root route, an alias of the root serves nothing by itself.
+        let routes = r#"[{id="shop",path="/shop"},{id="cart",path="/cart"}]"#;
+        let plan = site(r#"{aliases={"/shop/index.php"="/"}}"#, routes).unwrap();
+        assert!(
+            plan.nginx
+                .contains("location ^~ /shop/index.php/ { return 404; }")
+        );
+        assert!(plan.nginx.contains("location ^~ /shop/index.php/shop/ {"));
+        let routes = r#"[{id="shop",path="/cart"},{id="cart",path="/Cart"}]"#;
+        assert!(site("{ignore_case=false}", routes).is_ok());
+        assert!(site("{ignore_case=true}", routes).is_err());
+        assert!(!compile(FIXTURE).unwrap().nginx.contains("X-Waf-Paths"));
     }
     #[test]
     fn path_parameters_are_refused_unless_enabled() {

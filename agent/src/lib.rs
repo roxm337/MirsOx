@@ -27,6 +27,8 @@ pub struct Site {
     pub crs_bans: Option<CrsBans>,
     #[serde(default)]
     pub geo: geo::Availability,
+    #[serde(default, skip_serializing_if = "paths::Paths::is_default")]
+    pub paths: paths::Paths,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -70,6 +70,7 @@ proxy_set_header X-Original-URI "";
 proxy_set_header X-Original-Host "";
 proxy_set_header X-Waf-Method "";
 proxy_set_header X-Waf-Path "";
+proxy_set_header X-Waf-Paths "";
 proxy_set_header X-Waf-HTML "";
 proxy_set_header X-Risk "";
 proxy_set_header X-Rule "";

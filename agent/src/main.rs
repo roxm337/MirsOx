@@ -155,7 +155,11 @@ async fn decide(
     use mirsox_agent::rules::Action;
     let agent = String::from_utf8_lossy(ua);
     let feeds = app.feeds.borrow().clone();
-    let rule = if policy.rules.is_empty() {
+    let paths: mirsox_agent::paths::Paths = match headers.get("x-waf-paths") {
+        Some(raw) => serde_json::from_slice(raw.as_bytes()).ok()?,
+        None => Default::default(),
+    };
+    let rule = if policy.rules.is_empty() && paths.is_default() {
         None
     } else {
         let method = header(&headers, "x-waf-method")?;
@@ -164,6 +168,9 @@ async fn decide(
             return None;
         }
         let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
+        let Some(normal) = paths.normalize(&path) else {
+            return Some(deny("path"));
+        };
         // A stray byte must not hide a header from a block rule.
         let text = |name: &str| {
             headers
@@ -175,7 +182,9 @@ async fn decide(
                 geo: &app.geo.borrow(),
                 route,
                 method,
+                paths: &paths,
                 path: &path,
+                normal: &normal,
                 content_type: &text("x-waf-content-type"),
                 accept: &text("x-waf-accept"),
                 agent: &agent,
