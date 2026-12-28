@@ -91,6 +91,14 @@ pub fn limits() -> redis::RedisResult<redis::Client> {
     store("limits", "agent", "limits")
 }
 
+/// Try again about once a second. By default the client waits up to a minute after the
+/// first failures, and the gateway refuses every request until it is connected.
+pub fn reconnecting() -> redis::aio::ConnectionManagerConfig {
+    redis::aio::ConnectionManagerConfig::new()
+        .set_max_delay(500)
+        .set_connection_timeout(Duration::from_secs(1))
+}
+
 /// Read-only statistics of the same server, for the control service.
 pub fn limits_metrics() -> redis::RedisResult<redis::Client> {
     store("limits", "metrics", "metrics")

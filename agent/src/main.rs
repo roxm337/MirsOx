@@ -438,9 +438,11 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         key: Arc::new(challenge::Key::new()?),
         geo: mirsox_agent::geo::Geo::watch(false)?,
         db: mirsox_agent::cache("agent")?
-            .get_connection_manager()
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
             .await?,
-        limits: mirsox_agent::limits()?.get_connection_manager().await?,
+        limits: mirsox_agent::limits()?
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
+            .await?,
         policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
             let next = read_policy(file)?;
             if next.generation == current.generation

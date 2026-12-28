@@ -298,9 +298,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let enforcement = connect(database("waf_control")?, WRITERS)?;
     let cache = mirsox_agent::cache("control")?
         .get_connection_manager_with_config(
-            redis::aio::ConnectionManagerConfig::new()
-                .set_response_timeout(Duration::from_secs(1))
-                .set_connection_timeout(Duration::from_secs(1)),
+            mirsox_agent::reconnecting().set_response_timeout(Duration::from_secs(1)),
         )
         .await?;
     let (warnings, active) = tokio::sync::watch::channel(Vec::new());
