@@ -406,6 +406,14 @@ class Report(unittest.TestCase):
                 result = self.fails("1 x " + label)
                 self.assertEqual(result["issues"][label], 1)
 
+    def test_unknown_body_or_comparison_fails(self):
+        """An older origin image does not say if it received a body."""
+        del self.run_.of("page-shop")["origin"]["body"]
+        self.fails("1 x missing_body_marker")
+        config = {"generation": self.run_.manifest["generation"]}
+        with self.assertRaises(KeyError):
+            self.run_.report(config=config)
+
     def test_default_listener_never_forwards(self):
         self.run_.of("unknown-host")["edge"]["check"] = "204"
         self.fails("1 x unknown_binding")
@@ -548,7 +556,10 @@ class Report(unittest.TestCase):
     def test_command_exit_status(self):
         with tempfile.TemporaryDirectory() as folder:
             files = {
-                "--config": {"generation": self.run_.manifest["generation"]},
+                "--config": {
+                    "generation": self.run_.manifest["generation"],
+                    "findings": [],
+                },
                 "--observed": self.run_.observed,
             }
             command = [sys.executable, DEMO / "ingress_report.py", "--images"]

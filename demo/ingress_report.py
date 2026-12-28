@@ -122,7 +122,7 @@ def reconcile(key, group, sites):
     # Without an edge record the markers are lost too. That has its own label.
     if edge and (origin or agent) and "headers" not in group:
         issues.append("missing_header_marker")
-    if edge and origin.get("body") and "body" not in group:
+    if edge and origin and origin.get("body", True) and "body" not in group:
         issues.append("missing_body_marker")
     return {
         "id": key,
@@ -415,7 +415,7 @@ def report(lines, inventory, config=None, images=None, cases=None, observed=None
         failures.append("unknown images")
     failures += [
         f"nginx: {f['site']} {f['match']} {f['problem']}"
-        for f in (config or {}).get("findings", [])
+        for f in (config["findings"] if config else [])
     ]
     found = {}
     if cases is not None:
