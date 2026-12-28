@@ -1,6 +1,12 @@
 name: mirsox
 
+# Docker keeps logs without a limit by default. The gateway writes a line per request.
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
 x-runtime: &runtime
+  logging: *logging
   image: mirsox-agent:dev
   pull_policy: never
   user: "10001:10001"
@@ -8,6 +14,7 @@ x-runtime: &runtime
 
 services:
   db:
+    logging: *logging
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
@@ -23,6 +30,7 @@ services:
       retries: 30
 
   cache:
+    logging: *logging
     image: redis:7-alpine
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/redis_acl, --appendonly, "yes", --maxmemory, 128mb, --maxmemory-policy, noeviction]
@@ -38,6 +46,7 @@ services:
   # Per-visitor quota records only. When full, it drops the least recently used
   # clients instead of growing. Bans and challenge tickets stay in the cache service.
   limits:
+    logging: *logging
     image: redis:7-alpine
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/limits_acl, --save, "", --appendonly, "no", --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
@@ -86,6 +95,12 @@ services:
       - event_buffer:/buffer
       - ./geoip:/geoip:ro
       - geo_cache:/geo-cache:ro
+    healthcheck:
+      test: [CMD, healthcheck, collector]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
 
   control:
     <<: *runtime
@@ -112,8 +127,15 @@ services:
     secrets: [admin_token, viewer_token, db_control, redis_control, redis_metrics, policy_signing]
     networks: [management, storage, enforcement]
     ports: ["127.0.0.1:${WAF_ADMIN_PORT:-18090}:8000"]
+    healthcheck:
+      test: [CMD, healthcheck, control]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
 
   agent:
+    logging: *logging
     secrets: [redis_agent, redis_limits, policy_verify]
     environment:
       WAF_CHECK_LIMIT: "${WAF_CHECK_LIMIT:-256}"
@@ -135,11 +157,14 @@ services:
     networks: [enforcement]
     read_only: true
     healthcheck:
-      test: [CMD-SHELL, "test -S /run/waf/agent.sock"]
+      test: [CMD, healthcheck, agent]
       interval: 2s
       retries: 20
 
   gateway:
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "10"}
     image: owasp/modsecurity-crs:4.25-nginx-202612220412-lts
     restart: unless-stopped
     depends_on:

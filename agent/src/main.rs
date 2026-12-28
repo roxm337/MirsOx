@@ -486,6 +486,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         .with_state(app.clone());
     let router = Router::new()
         .route("/ready", get(ready))
+        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/internal/v1/verify", post(challenge::verify))
         .route("/internal/v1/check", post(check))
         .with_state(app);
