@@ -238,6 +238,7 @@ def check_enrollment(console):
     assert "already exists" in refused("enroll", "late")
     refused("enroll", "late", "shop:operator")
     owner["token"] = console.login(owner)
+    assert console.send("metrics", owner["token"])[0] == 200
     session = console("session", owner["token"])
     assert session["grants"] == {"shop": "operator", "community": "operator"}
     assert session["all_sites"] is True and session["activity"] is True

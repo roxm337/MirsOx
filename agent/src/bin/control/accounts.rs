@@ -410,7 +410,7 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         }
     }
     // This credential has no site, session or console access.
-    if path == "/metrics" && scraper(supplied).await {
+    if path == "/metrics" && !supplied.starts_with(b"acct-") && scraper(supplied).await {
         let user = Identity {
             name: Some("metrics".into()),
             ..Default::default()
