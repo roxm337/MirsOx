@@ -383,6 +383,8 @@ def enforcement_failures():
         ("limits", "quota_store"),
         ("agent", "gateway"),
     ):
+        # Every one of these outages also makes the gateway not ready.
+        eventually(lambda: not warned("gateway") and metric("waf_gateway_ready"), 40)
         before = len(events("action=error"))
         compose("stop", "-t", "2", service)
         assert curl("/") == 503, service
