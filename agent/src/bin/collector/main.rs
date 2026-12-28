@@ -597,7 +597,11 @@ impl Reader {
                 req.evidence = self.pending.take(&req.site, &req.id).map(Box::new);
                 Message::Request(Box::new(req))
             }),
-            "probe" => serde_json::from_str(message).ok().map(Message::Probe),
+            "probe" => {
+                // Checks arrive every few seconds. Forget evidence whose record was lost.
+                self.pending.expire(std::time::Instant::now());
+                serde_json::from_str(message).ok().map(Message::Probe)
+            }
             _ => None,
         };
         self.share();
@@ -1065,6 +1069,7 @@ mod tests {
         let (action, _, status, evidence) = event(None, 200, "200");
         assert_eq!((action.as_str(), status, evidence), ("allowed", 200, None));
     }
+
     #[test]
     fn any_byte_in_a_request_keeps_its_evidence() {
         let id = "0123456789abcdef0123456789abcdef";
@@ -1092,6 +1097,15 @@ mod tests {
         let verify = format!(r#"verify: {{"site":"shop.test","id":"{id}"}}"#);
         assert!(matches!(blocked(b"", &verify), Some(Message::Verification)));
         assert_eq!(reader.pending.len(), 0);
+    }
+
+    #[test]
+    fn evidence_without_a_record_expires() {
+        let mut reader = Reader::new(Arc::default());
+        reader.pending.record(&crs::tests::sample(true)).unwrap();
+        reader.pending.age(Duration::from_secs(30));
+        reader.read(br#"<190>Jan  1 00:00:00 probe: {"ready":204}"#);
+        assert_eq!(reader.totals.evidence_pending.load(Relaxed), 0);
     }
 
     #[test]

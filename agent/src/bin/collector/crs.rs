@@ -142,7 +142,7 @@ impl Pending {
     }
 
     // Entries of one site expire in the order they arrived.
-    fn expire(&mut self, now: Instant) {
+    pub fn expire(&mut self, now: Instant) {
         let sites: Vec<_> = self.sites.keys().cloned().collect();
         for site in sites {
             while let Some(oldest) = self.oldest(&site)
@@ -169,6 +169,13 @@ impl Pending {
         if let Some(oldest) = busiest.and_then(|(_, ages)| ages.values().next()).cloned() {
             self.forget(&oldest);
             self.dropped += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        for entry in self.entries.values_mut() {
+            entry.until -= by;
         }
     }
 
@@ -207,8 +214,12 @@ impl Pending {
             ("info", "Warning.", 911000..=948999 | 950000..=956999) => None,
             _ => return None,
         };
+        let now = Instant::now();
+        // A slow page can be stopped after the evidence about its request has expired.
+        if self.entries.get(request).is_some_and(|e| e.until <= now) {
+            self.forget(request);
+        }
         if !self.entries.contains_key(request) {
-            let now = Instant::now();
             self.make_room(now);
             self.next += 1;
             self.sites
@@ -350,6 +361,19 @@ pub mod tests {
         assert_eq!(event["rules"][0]["id"], 941100);
         assert_eq!(event["rules"].as_array().unwrap().len(), 1);
         assert!(event.get("response").is_none());
+    }
+
+    #[test]
+    fn a_page_that_takes_longer_than_the_evidence_lives_is_still_a_block() {
+        let mut pending = Pending::new();
+        pending.record(&sample(false)).unwrap();
+        pending.entries.get_mut(ID).unwrap().until = Instant::now();
+        for line in [response(false), response(true)] {
+            pending.record(&line).unwrap();
+        }
+        let event = pending.take("shop.test", ID).unwrap();
+        assert_eq!(event["blocking_rule"], 959100);
+        assert!(pending.sites.is_empty());
     }
 
     #[test]
