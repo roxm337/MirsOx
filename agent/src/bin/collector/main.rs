@@ -250,11 +250,12 @@ impl Receiver {
             .as_secs();
         self.collection.probe = Some(now);
         self.collection.ready = self.ready;
-        let (Ok(epoch), Ok(requests)) = (probe.epoch.parse(), probe.requests.parse()) else {
+        if probe.epoch.is_empty() {
             // Someone else asked for readiness. nginx counted that request as well.
             self.collection.coverage.record();
             return None;
-        };
+        }
+        let (epoch, requests) = (probe.epoch.parse().ok()?, probe.requests.parse().ok()?);
         self.collection.coverage.probe(epoch, requests, now)
     }
 
@@ -1116,6 +1117,8 @@ mod tests {
         let mut health = Receiver::default();
         // Earlier gateways, and people checking by hand, send only the status.
         assert!(health.probed(&probe(r#"{"ready":204}"#)).is_none());
+        assert_eq!(health.collection.coverage.received, 1);
+        health.probed(&probe(r#"{"ready":204,"requests":"-2","epoch":"77"}"#));
         assert_eq!(health.collection.coverage.received, 1);
         for _ in 0..2 {
             health.probed(&probe(r#"{"ready":503,"requests":"4","epoch":"77"}"#));

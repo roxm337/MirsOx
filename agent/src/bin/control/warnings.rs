@@ -63,9 +63,15 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
         )
     });
     if s.postgres_seconds.is_none() {
+        let waiting = s.buffer.as_ref().is_some_and(|b| b.pending > 0);
+        let events = if waiting {
+            " New events wait in the disk buffer."
+        } else {
+            ""
+        };
         found.push((
             "postgres",
-            format!("PostgreSQL does not answer. New events wait in the disk buffer.{deadline}"),
+            format!("PostgreSQL does not answer.{events}{deadline}"),
         ));
     }
     match &s.buffer {
@@ -324,6 +330,7 @@ mod tests {
             let mut s = healthy(at);
             s.postgres_seconds = None;
             s.buffer.as_mut().unwrap().seconds_left = Some(3000);
+            s.buffer.as_mut().unwrap().pending = 1;
             s
         };
         assert!(changes(&mut watch, &down(105)).is_empty());
@@ -332,6 +339,7 @@ mod tests {
         assert!(changes(&mut watch, &down(120)).is_empty());
         let active = &watch.active["postgres"];
         assert_eq!(active.since, 105);
+        assert!(active.summary.contains("wait in the disk buffer"));
         assert!(active.summary.contains("about 50 minutes"));
         assert_eq!(changes(&mut watch, &healthy(125)), [("postgres", false)]);
         // A short interruption, such as a restart, does not alert.
