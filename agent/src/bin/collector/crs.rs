@@ -53,7 +53,7 @@ fn category(family: u32) -> &'static str {
 }
 
 // Only the demo overlay mounts this rule file. Never print a connector line.
-pub fn demo_marker(line: &str) -> Option<()> {
+pub fn demo_marker(line: &str) -> Option<Value> {
     let prefix = PREFIX.captures(line)?;
     if &prefix[2] != "Warning."
         || line.matches("[file \"").count() != 1
@@ -68,10 +68,13 @@ pub fn demo_marker(line: &str) -> Option<()> {
         _ => return None,
     };
     let id = field(line, "[unique_id \"")?;
-    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        println!("MIRSOX_RECEIPT {}", json!({"id":id,"source":phase}));
-    }
-    Some(())
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| json!({"id":id,"source":phase}))
+}
+
+pub fn rule_ids(evidence: &Value) -> Vec<&Value> {
+    let rules = evidence["rules"].as_array();
+    rules.into_iter().flatten().map(|r| &r["id"]).collect()
 }
 
 #[derive(Default)]
@@ -199,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn demo_markers_need_the_overlay_rule_file() {
+        let marker = |rule: &str| {
+            sample(false)
+                .replace("REQUEST-941-TEST", "REQUEST-901-MIRSOX")
+                .replace("941100", rule)
+        };
+        for (rule, source) in [
+            ("10001", "headers"),
+            ("10002", "body"),
+            ("10003", "verification"),
+        ] {
+            let receipt = demo_marker(&marker(rule)).unwrap();
+            assert_eq!(receipt, json!({"id":ID,"source":source}));
+        }
+        assert!(demo_marker(&marker("10009")).is_none());
+        assert!(demo_marker(&marker("10001").replace(ID, "short")).is_none());
+        assert!(demo_marker(&sample(false).replace("941100", "10001")).is_none());
+    }
+
+    #[test]
     fn requires_same_site_and_block() {
         let mut pending = Pending::new();
         pending.record(&sample(false)).unwrap();
@@ -227,6 +250,7 @@ mod tests {
         let event = pending.take("shop.test", ID).unwrap();
         assert_eq!(event["rules"].as_array().unwrap().len(), 1);
         assert_eq!(event["score"], 10);
+        assert_eq!(rule_ids(&event), [941100]);
         assert!(!event.to_string().contains("private"));
         assert!(pending.take("shop.test", ID).is_none());
     }
