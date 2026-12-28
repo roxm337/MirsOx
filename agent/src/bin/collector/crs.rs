@@ -2,7 +2,7 @@
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -23,6 +23,11 @@ static SCORE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+
+// nginx names what it was doing, such as "while sending to client", before its own fields.
+// Their presence shows that the connector message is complete.
+static CONTEXT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""\](?: while [A-Za-z0-9/ -]{1,64})?, client: "#).unwrap());
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let (_, rest) = line.split_once(key)?;
@@ -90,18 +95,81 @@ struct Matches {
     block: Option<(u32, u32)>,
 }
 
-// Warnings precede the block and the access record on the same datagram
-// socket. Drop unmatched, incomplete and excess evidence without blocking traffic.
+const CAPACITY: usize = 4096;
+const LIFETIME: Duration = Duration::from_secs(30);
+
+struct Entry {
+    site: String,
+    order: u64,
+    matches: Matches,
+    until: Instant,
+}
+
+// Warnings precede the block and the access record on the same datagram socket. Drop
+// unmatched, incomplete and excess evidence without blocking traffic. When the table is
+// full, the site that fills it loses its oldest entry, so one site cannot crowd out others.
 pub struct Pending {
-    entries: HashMap<String, (String, Matches, Instant)>,
-    next_cleanup: Instant,
+    entries: HashMap<String, Entry>,
+    // Request IDs by age for each site.
+    sites: HashMap<String, BTreeMap<u64, String>>,
+    next: u64,
+    pub dropped: u64,
 }
 
 impl Pending {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
-            next_cleanup: Instant::now(),
+            sites: HashMap::new(),
+            next: 0,
+            dropped: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.sites.is_empty()
+    }
+
+    fn forget(&mut self, request: &str) -> Option<Entry> {
+        let entry = self.entries.remove(request)?;
+        if let Some(ages) = self.sites.get_mut(&entry.site) {
+            ages.remove(&entry.order);
+            if ages.is_empty() {
+                self.sites.remove(&entry.site);
+            }
+        }
+        Some(entry)
+    }
+
+    // Entries of one site expire in the order they arrived.
+    fn expire(&mut self, now: Instant) {
+        let sites: Vec<_> = self.sites.keys().cloned().collect();
+        for site in sites {
+            while let Some(oldest) = self.oldest(&site)
+                && self.entries.get(&oldest).is_none_or(|e| e.until <= now)
+            {
+                self.forget(&oldest);
+            }
+        }
+    }
+
+    fn oldest(&self, site: &str) -> Option<String> {
+        self.sites.get(site)?.values().next().cloned()
+    }
+
+    fn make_room(&mut self, now: Instant) {
+        if self.entries.len() < CAPACITY {
+            return;
+        }
+        self.expire(now);
+        if self.entries.len() < CAPACITY {
+            return;
+        }
+        let busiest = self.sites.iter().max_by_key(|(_, ages)| ages.len());
+        if let Some(oldest) = busiest.and_then(|(_, ages)| ages.values().next()).cloned() {
+            self.forget(&oldest);
+            self.dropped += 1;
         }
     }
 
@@ -123,7 +191,7 @@ impl Pending {
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-            || !line.contains("], client: ")
+            || !CONTEXT.is_match(line)
         {
             return None;
         }
@@ -140,24 +208,29 @@ impl Pending {
             ("info", "Warning.", 911000..=948999 | 950000..=956999) => None,
             _ => return None,
         };
-        let now = Instant::now();
-        if now >= self.next_cleanup {
-            self.entries.retain(|_, (_, _, until)| *until > now);
-            self.next_cleanup = now + Duration::from_secs(1);
+        if !self.entries.contains_key(request) {
+            let now = Instant::now();
+            self.make_room(now);
+            self.next += 1;
+            self.sites
+                .entry(host.into())
+                .or_default()
+                .insert(self.next, request.into());
+            self.entries.insert(
+                request.into(),
+                Entry {
+                    site: host.into(),
+                    order: self.next,
+                    matches: Matches::default(),
+                    until: now + LIFETIME,
+                },
+            );
         }
-        if self.entries.len() >= 4096 && !self.entries.contains_key(request) {
+        let entry = self.entries.get_mut(request)?;
+        if entry.site != host {
             return None;
         }
-        let (site, evidence, _) = self.entries.entry(request.into()).or_insert_with(|| {
-            (
-                host.into(),
-                Matches::default(),
-                now + Duration::from_secs(30),
-            )
-        });
-        if site != host {
-            return None;
-        }
+        let evidence = &mut entry.matches;
         if block.is_some() {
             evidence.block = block;
         } else if evidence.rules.len() < 32 && !evidence.rules.iter().any(|(n, _)| *n == id) {
@@ -167,7 +240,12 @@ impl Pending {
     }
 
     pub fn take(&mut self, host: &str, request: &str) -> Option<Value> {
-        let (site, matches, until) = self.entries.remove(request)?;
+        let Entry {
+            site,
+            matches,
+            until,
+            ..
+        } = self.forget(request)?;
         if site != host || Instant::now() > until {
             return None;
         }
@@ -193,10 +271,10 @@ impl Pending {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     const ID: &str = "0123456789abcdef0123456789abcdef";
-    fn sample(block: bool) -> String {
+    pub fn sample(block: bool) -> String {
         let (prefix, family, rule, msg) = if block {
             (
                 "[error] 1#1: *3 [client 192.0.2.1] ModSecurity: Access denied with code 403 (phase 2).",
@@ -238,7 +316,7 @@ mod tests {
     }
 
     fn response(block: bool) -> String {
-        let line = sample(block);
+        let line = sample(block).replace("\"], client", "\"] while sending to client, client");
         if block {
             line.replace("(phase 2)", "(phase 4)")
                 .replace("REQUEST-949", "RESPONSE-959")
@@ -273,6 +351,34 @@ mod tests {
         assert_eq!(event["rules"][0]["id"], 941100);
         assert_eq!(event["rules"].as_array().unwrap().len(), 1);
         assert!(event.get("response").is_none());
+    }
+
+    #[test]
+    fn a_flood_on_one_site_keeps_evidence_for_others() {
+        let mut pending = Pending::new();
+        let line = |site: &str, id: usize, block| {
+            sample(block)
+                .replace("shop.test", site)
+                .replace(ID, &format!("{id:032x}"))
+        };
+        pending.record(&line("quiet.test", 1, false)).unwrap();
+        for id in 10..10 + 2 * CAPACITY {
+            pending.record(&line("shop.test", id, false)).unwrap();
+        }
+        assert_eq!(pending.entries.len(), CAPACITY);
+        assert_eq!(pending.dropped as usize, CAPACITY + 1);
+        for block in [false, true] {
+            pending.record(&line("quiet.test", 2, block)).unwrap();
+        }
+        assert!(pending.take("quiet.test", &format!("{:032x}", 2)).is_some());
+        pending.record(&line("quiet.test", 1, true)).unwrap();
+        assert!(pending.take("quiet.test", &format!("{:032x}", 1)).is_some());
+        // The newest entries of the busy site also survive.
+        let last = 9 + 2 * CAPACITY;
+        pending.record(&line("shop.test", last, true)).unwrap();
+        assert!(pending.take("shop.test", &format!("{last:032x}")).is_some());
+        pending.expire(Instant::now() + LIFETIME);
+        assert!(pending.is_empty());
     }
 
     #[test]

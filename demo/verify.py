@@ -126,6 +126,7 @@ def run():
     logs = compose("logs", "--no-log-prefix")
     assert "private-test-marker" not in logs
     assert not re.search(rf"(?<![\d.]){re.escape(peer)}(?![\d.])", logs)
+    eventually(lambda: api("shop/events?reason=response")["events"])
     stopped = api("shop/events?reason=response")["events"]
     assert [(e["action"], e["status"]) for e in stopped] == [("blocked", 403)]
     assert stopped[0]["crs"]["blocking_rule"] == 959100

@@ -22,6 +22,7 @@ use tokio_postgres::{Client, NoTls, Statement};
 
 const SOCKET: &str = "/telemetry/edge.sock";
 const BATCH: usize = 250;
+const LARGEST: usize = 4096;
 type Signer = Hmac<Sha256>;
 
 #[derive(Deserialize)]
@@ -29,6 +30,14 @@ type Signer = Hmac<Sha256>;
 enum Packet {
     Probe { ready: u16 },
     Request(Box<Request>),
+}
+
+// Verification requests leave no event, only their ID. Without it their CRS evidence would
+// wait for a record that never comes.
+#[derive(Deserialize)]
+struct Verification {
+    site: Box<str>,
+    id: Box<str>,
 }
 
 #[derive(Deserialize)]
@@ -431,48 +440,79 @@ impl Batch {
     }
 }
 
+struct Reader {
+    receipts: bool,
+    pending: crs::Pending,
+    severe: severe::Severe,
+}
+
+impl Reader {
+    fn new() -> Self {
+        Self {
+            receipts: std::env::var("MIRSOX_DEMO_RECEIPTS").as_deref() == Ok("1"),
+            pending: crs::Pending::new(),
+            severe: severe::Severe::default(),
+        }
+    }
+
+    // The outer option is empty for messages that only update the evidence table.
+    fn read(&mut self, data: &[u8]) -> Option<Option<Packet>> {
+        if data.len() > LARGEST {
+            return None;
+        }
+        // Visitors can put any byte in a request. That must not hide CRS evidence.
+        let line = String::from_utf8_lossy(data);
+        let (prefix, message) = line.split_once(": ")?;
+        match prefix.rsplit(' ').next()? {
+            "crs" => {
+                if self.receipts {
+                    crs::demo_marker(message);
+                }
+                if !self.severe.record(message) {
+                    self.pending.record(message);
+                }
+                None
+            }
+            "verify" => {
+                let done: Verification = serde_json::from_str(message).ok()?;
+                self.pending.take(&done.site, &done.id);
+                None
+            }
+            "edge" | "probe" => {
+                let mut packet = serde_json::from_str(message).ok();
+                if let Some(Packet::Request(req)) = &mut packet {
+                    if self.receipts {
+                        receipt(req);
+                    }
+                    req.evidence = self.pending.take(&req.site, &req.id).map(Box::new);
+                }
+                Some(packet)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn receipt(req: &Request) {
+    if req.id.len() == 32 && req.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        println!(
+            "MIRSOX_RECEIPT {}",
+            serde_json::json!({
+                "source":"edge","id":req.id,"host":req.site,"route":req.route,
+                "status":req.status,"check":req.check_status,"upstream":req.origin
+            })
+        );
+    }
+}
+
 fn listen(socket: UnixDatagram, tx: mpsc::Sender<Option<Packet>>) -> io::Result<()> {
-    let receipts = std::env::var("MIRSOX_DEMO_RECEIPTS").as_deref() == Ok("1");
-    let mut pending = crs::Pending::new();
-    let mut severe = severe::Severe::default();
-    let mut buf = [0; 4097];
+    let mut reader = Reader::new();
+    let mut buf = [0; LARGEST + 1];
     loop {
         let size = socket.recv(&mut buf)?;
-        if size > 4096 {
-            continue;
-        }
-        let Ok(line) = std::str::from_utf8(&buf[..size]) else {
-            continue;
-        };
-        let Some((prefix, message)) = line.split_once(": ") else {
-            continue;
-        };
-        if prefix.ends_with(" crs") {
-            if receipts {
-                crs::demo_marker(message);
-            }
-            if !severe.record(message) {
-                pending.record(message);
-            }
-            continue;
-        }
-        if !prefix.ends_with(" edge") && !prefix.ends_with(" probe") {
-            continue;
-        }
-        let mut packet = serde_json::from_str::<Packet>(message).ok();
-        if let Some(Packet::Request(req)) = &mut packet {
-            if receipts && req.id.len() == 32 && req.id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                println!(
-                    "MIRSOX_RECEIPT {}",
-                    serde_json::json!({
-                        "source":"edge","id":req.id,"host":req.site,"route":req.route,
-                        "status":req.status,"check":req.check_status,"upstream":req.origin
-                    })
-                );
-            }
-            req.evidence = pending.take(&req.site, &req.id).map(Box::new);
-        }
-        if tx.blocking_send(packet).is_err() {
+        if let Some(packet) = reader.read(&buf[..size])
+            && tx.blocking_send(packet).is_err()
+        {
             return Ok(());
         }
     }
@@ -812,6 +852,34 @@ mod tests {
         let (action, _, status, evidence) = event(None, 200, "200");
         assert_eq!((action.as_str(), status, evidence), ("allowed", 200, None));
     }
+    #[test]
+    fn any_byte_in_a_request_keeps_its_evidence() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut reader = Reader::new();
+        let mut blocked = |referrer: &[u8], record: &str| {
+            for block in [false, true] {
+                let mut line = b"<190>Jan  1 00:00:00 crs: ".to_vec();
+                line.extend(crs::tests::sample(block).as_bytes());
+                line.extend(b", referrer: \"");
+                line.extend(referrer);
+                line.push(b'"');
+                assert!(reader.read(&line).is_none());
+            }
+            reader.read(format!("<190>Jan  1 00:00:00 {record}").as_bytes())
+        };
+        let edge = format!(
+            r#"edge: {{"site":"shop.test","id":"{id}","ip":"192.0.2.1","method":"GET","route":"pages","reason":"","status":403,"origin":"","duration":0.0,"time":1.0}}"#
+        );
+        let Some(Some(Packet::Request(event))) = blocked(b"x\xff", &edge) else {
+            panic!("event expected");
+        };
+        assert_eq!(event.evidence.unwrap()["score"], 10);
+        // A finished verification request frees its place at once.
+        let verify = format!(r#"verify: {{"site":"shop.test","id":"{id}"}}"#);
+        assert!(blocked(b"", &verify).is_none());
+        assert!(reader.pending.is_empty());
+    }
+
     #[test]
     fn stable_client_identity() {
         let key = Signer::new_from_slice(b"fixture").unwrap();
