@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -259,7 +260,18 @@ def coverage():
     before = resources()["collection"]
     assert before["coverage"]["missing"] == 0 and not before["gaps"], before
     assert metric("waf_records_missing_total") == 0
-    assert metric("waf_gateway_requests_total") == before["coverage"]["requests"]
+    total = before["coverage"]["requests"]
+    assert metric("waf_gateway_requests_total") == total
+
+    # nginx counts a readiness check that it answers too late. That is not a lost record.
+    stall = "set -- $(cat /proc/1/task/1/children); kill -STOP $@; sleep 7; kill -CONT $@"
+    raw("exec", "-T", "gateway", "sh", "-c", stall)
+    assert curl("/after-stall") == 200
+    eventually(lambda: resources()["collection"]["coverage"]["requests"] > total)
+    # A shortfall counts as a loss after two checks agree.
+    time.sleep(11)
+    after = resources()["collection"]
+    assert after["coverage"]["missing"] == 0 and not after["gaps"], after
 
     compose("stop", "-t", "5", "collector")
     for _ in range(12):

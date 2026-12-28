@@ -9,15 +9,24 @@ read -r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ epoch _ < /proc/1/stat
 read -r known probes 2>/dev/null < "$state" || known=
 [ "$known" = "$epoch" ] || probes=0
 
+save() { echo "$epoch $1" > "$state"; }
+
+# During a stall, nginx answers too late for curl and still counts the request. Expect that
+# before asking, because Docker can also stop this script halfway.
 query=
-if status=$(curl -fsS --max-time 0.5 "$url/status"); then
+if save $((probes + 1)); then
+    status=$(curl -fsS --max-time 0.5 "$url/status")
+    result=$?
     # Active connections: n server accepts handled requests a h r Reading: n Writing: n ...
     # shellcheck disable=SC2086
     set -- $status
-    # Leave out these probes and every request that is still open.
-    if [ $# -ge 14 ]; then
+    if [ $result = 0 ] && [ $# -ge 14 ]; then
+        # Leave out these probes and every request that is still open.
         query="?requests=$((${10} - probes - ${12} - ${14}))&epoch=$epoch"
-        echo "$epoch $((probes + 2))" > "$state"
+        save $((probes + 2))
+    elif [ $result != 28 ]; then
+        # Not a timeout, so the status page did not count this request.
+        save "$probes"
     fi
 fi
 exec curl -fsS --max-time 1 "$url/ready$query"
