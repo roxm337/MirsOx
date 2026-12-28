@@ -1,7 +1,7 @@
 //! Single-writer FIFO for redacted batches. Only the outage path writes events.
 use super::*;
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
-use mirsox_agent::resources::BufferStatus;
+use mirsox_agent::resources::{BufferStatus, Cause, Collection, CollectorStatus, Gap};
 use std::{
     collections::VecDeque,
     io::{Read, Write},
@@ -11,6 +11,16 @@ use std::{
 // Limit both file reads and inflation, independently of the total spool budget.
 // The collector accepts at most 250 records from 4 KiB datagrams per batch.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+fn now() -> u64 {
+    seconds(SystemTime::now())
+}
+
+fn seconds(at: SystemTime) -> u64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
 fn encode(batch: &Batch) -> io::Result<(Vec<u8>, &'static str)> {
     let plain = serde_json::to_vec(batch)?;
@@ -54,6 +64,9 @@ const EXPIRY: Duration = Duration::from_secs(7 * 86400);
 // Automatic bans need the address of a recent block. Keep it in memory while a slow
 // database catches up. It is never written to the buffer files.
 const RECENT: Duration = Duration::from_secs(60);
+// Gaps older than the traffic they describe are of no use.
+const MAX_GAPS: usize = 100;
+const JOIN: u64 = 60;
 
 struct Entry {
     path: PathBuf,
@@ -61,6 +74,54 @@ struct Entry {
     size: u64,
     count: u64,
     created: SystemTime,
+    period: Period,
+}
+
+// Which sites and seconds a batch covers. Files from before a restart only have a date.
+#[derive(Clone, Default)]
+struct Period {
+    from: u64,
+    to: u64,
+    sites: Vec<String>,
+}
+
+impl Period {
+    fn of(batch: &Batch) -> Self {
+        let mut sites = batch.sites.clone();
+        sites.sort_unstable();
+        sites.dedup();
+        Self {
+            from: batch.times.iter().fold(f64::MAX, |a, b| a.min(*b)) as u64,
+            to: batch.times.iter().fold(0f64, |a, b| a.max(*b)).ceil() as u64,
+            sites,
+        }
+    }
+}
+
+// The rate at which an outage fills the buffer, over the last minute.
+#[derive(Default)]
+struct Rate {
+    added: VecDeque<(Instant, u64)>,
+    drained: Option<Instant>,
+}
+
+impl Rate {
+    fn seconds_left(&mut self, now: Instant, bytes: u64, files: u64) -> Option<u64> {
+        while self.added.front().is_some_and(|(at, _)| now - *at > RECENT) {
+            self.added.pop_front();
+        }
+        if self.drained.is_some_and(|at| now - at < RECENT / 6) {
+            return None;
+        }
+        let (first, _) = self.added.front()?;
+        let elapsed = (now - *first).as_secs_f64();
+        if elapsed < 5. {
+            return None;
+        }
+        let added: u64 = self.added.iter().map(|(_, size)| size).sum();
+        let left = |free: u64, used: f64| free as f64 * elapsed / used;
+        Some(left(bytes, added as f64).min(left(files, self.added.len() as f64)) as u64)
+    }
 }
 
 pub(super) struct Spool {
@@ -68,17 +129,21 @@ pub(super) struct Spool {
     queue: VecDeque<Entry>,
     next: u64,
     status: BufferStatus,
+    rate: Rate,
+    pub collection: Collection,
 }
 
 impl Spool {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        let mut status: BufferStatus = fs::read(dir.join("status.json"))
+        let (mut status, collection) = fs::read(dir.join("status.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<CollectorStatus>(&b).ok())
+            .map(|s| (s.buffer, s.collection.unwrap_or_default()))
             .unwrap_or_default();
         status.bytes = 0;
         status.pending = 0;
         status.limit = LIMIT;
+        status.file_limit = MAX_FILES as u64;
         let mut entries = Vec::new();
         let mut next = 0;
         for file in fs::read_dir(dir)? {
@@ -107,12 +172,18 @@ impl Spool {
             next = next.max(seq + 1);
             status.bytes += meta.len();
             status.pending += count;
+            let created = meta.modified()?;
             entries.push(Entry {
                 path: file.path(),
                 peers: Vec::new(),
                 size: meta.len(),
                 count,
-                created: meta.modified()?,
+                created,
+                period: Period {
+                    from: seconds(created),
+                    to: seconds(created),
+                    sites: Vec::new(),
+                },
             });
         }
         entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -121,6 +192,8 @@ impl Spool {
             queue: entries.into(),
             next,
             status,
+            rate: Rate::default(),
+            collection,
         })
     }
 
@@ -137,19 +210,68 @@ impl Spool {
     }
 
     pub fn publish(&mut self) {
-        self.status.at = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        self.status.at = now();
+        self.status.files = self.queue.len() as u64;
+        self.status.oldest = self.queue.front().map(|e| e.period.from);
+        self.status.seconds_left = self.rate.seconds_left(
+            Instant::now(),
+            self.status.limit.saturating_sub(self.status.bytes),
+            (MAX_FILES - self.queue.len()) as u64,
+        );
+        let expired = self.status.at.saturating_sub(EXPIRY.as_secs());
+        self.collection.gaps.retain(|gap| gap.to >= expired);
+        let status = CollectorStatus {
+            buffer: self.status.clone(),
+            collection: Some(self.collection.clone()),
+        };
         if self
             .atomic(
                 &self.dir.join("status.json"),
-                &serde_json::to_vec(&self.status).unwrap(),
+                &serde_json::to_vec(&status).unwrap(),
                 false,
             )
             .is_err()
         {
             eprintln!("Cannot publish event buffer status");
+        }
+    }
+
+    /// Remember a period without stored events. A long outage stays one entry.
+    pub fn gap(&mut self, gap: Gap) {
+        let gaps = &mut self.collection.gaps;
+        let same = gaps.iter_mut().rev().find(|old| {
+            old.cause == gap.cause
+                && gap.from <= old.to.saturating_add(JOIN)
+                && old.from <= gap.to.saturating_add(JOIN)
+        });
+        let Some(old) = same else {
+            if gaps.len() >= MAX_GAPS {
+                gaps.remove(0);
+            }
+            gaps.push(gap);
+            return;
+        };
+        old.from = old.from.min(gap.from);
+        old.to = old.to.max(gap.to);
+        old.events += gap.events;
+        if old.sites.is_empty() || gap.sites.is_empty() {
+            old.sites.clear();
+        } else {
+            old.sites.extend(gap.sites);
+            old.sites.sort_unstable();
+            old.sites.dedup();
+        }
+    }
+
+    fn lose(&mut self, period: Period, events: u64, cause: Cause) {
+        if events > 0 {
+            self.gap(Gap {
+                from: period.from,
+                to: period.to,
+                cause,
+                events,
+                sites: period.sites,
+            });
         }
     }
 
@@ -162,7 +284,10 @@ impl Spool {
         let (bytes, extension) = encode(batch)?;
         let size = bytes.len() as u64;
         if self.queue.len() >= MAX_FILES || self.status.bytes + size > self.status.limit {
-            return Err(io::Error::other("Event buffer full"));
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "Event buffer full",
+            ));
         }
         let path = self
             .dir
@@ -175,7 +300,9 @@ impl Spool {
             size,
             count,
             created: SystemTime::now(),
+            period: Period::of(batch),
         });
+        self.rate.added.push_back((Instant::now(), size));
         self.status.bytes += size;
         self.status.pending += count;
         if fs::File::open(&self.dir)
@@ -190,14 +317,24 @@ impl Spool {
 
     pub fn push(&mut self, batch: &Batch) {
         if let Err(error) = self.save(batch) {
-            self.status.dropped += batch.ids.len() as u64;
+            let events = batch.ids.len() as u64;
+            self.status.dropped += events;
             self.status.errors += 1;
+            let cause = match error.kind() {
+                io::ErrorKind::StorageFull => Cause::BufferFull,
+                _ => Cause::DiskError,
+            };
+            self.lose(Period::of(batch), events, cause);
             eprintln!("Dropped {} traffic events ({error})", batch.ids.len());
         }
     }
 
     // Count refused events as dropped and the rest of the batch as replayed.
     pub fn remove(&mut self, refused: u64) -> io::Result<()> {
+        self.take_out(refused, Cause::Refused)
+    }
+
+    fn take_out(&mut self, refused: u64, cause: Cause) -> io::Result<()> {
         let entry = self.queue.front().unwrap();
         match fs::remove_file(&entry.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -207,13 +344,15 @@ impl Spool {
         self.status.bytes -= entry.size;
         self.status.replayed += entry.count - refused;
         self.status.dropped += refused;
-        self.queue.pop_front();
+        let entry = self.queue.pop_front().unwrap();
+        self.rate.drained = Some(Instant::now());
+        self.lose(entry.period, refused, cause);
         Ok(())
     }
 
-    fn discard(&mut self) -> io::Result<()> {
+    fn discard(&mut self, cause: Cause) -> io::Result<()> {
         let count = self.queue.front().unwrap().count;
-        self.remove(count)
+        self.take_out(count, cause)
     }
 
     pub fn expire(&mut self) -> io::Result<()> {
@@ -222,7 +361,7 @@ impl Spool {
             .front()
             .is_some_and(|e| e.created.elapsed().unwrap_or_default() >= EXPIRY)
         {
-            self.discard()?;
+            self.discard(Cause::Expired)?;
         }
         for entry in &mut self.queue {
             if entry.created.elapsed().unwrap_or(RECENT) >= RECENT {
@@ -253,7 +392,7 @@ impl Spool {
             }
             self.status.errors += 1;
             eprintln!("Discarding malformed buffered batch");
-            self.discard()?;
+            self.discard(Cause::Unreadable)?;
         }
         Ok(None)
     }
@@ -337,11 +476,23 @@ mod tests {
         spool.status.limit = spool.status.bytes;
         spool.push(&event("third"));
         assert_eq!(spool.status.dropped, 1);
+        let mut late = event("fourth");
+        (late.times, late.sites) = (vec![40.0], vec!["community".into()]);
+        spool.push(&late);
+        spool.collection.gaps[0].from = now();
+        spool.collection.gaps[0].to = now();
         spool.publish();
+        assert_eq!(spool.status.oldest, Some(1));
         drop(spool);
         let mut spool = Spool::open(dir.path()).unwrap();
         assert_eq!(spool.status.pending, 2);
-        assert_eq!(spool.status.dropped, 1);
+        assert_eq!(spool.status.dropped, 2);
+        // Dropped events leave one gap with its period, which survives a restart.
+        let [gap] = &spool.collection.gaps[..] else {
+            panic!("one gap expected");
+        };
+        assert_eq!((gap.cause, gap.events), (Cause::BufferFull, 2));
+        assert_eq!(gap.sites, ["community", "shop"]);
         for id in ["first", "second"] {
             let batch = spool.front().unwrap().unwrap();
             assert_eq!(batch.ids, [id]);
@@ -351,6 +502,68 @@ mod tests {
         assert_eq!(spool.status.bytes, 0);
         assert_eq!(spool.status.replayed, 2);
         assert!(!spool.pending());
+    }
+
+    #[test]
+    fn gaps_join_only_nearby_periods_with_the_same_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = Spool::open(dir.path()).unwrap();
+        let mut add = |from, to, cause| {
+            spool.gap(Gap {
+                from,
+                to,
+                cause,
+                events: 1,
+                sites: vec!["shop".into()],
+            });
+            let gaps = &spool.collection.gaps;
+            (gaps.len(), gaps[0].from, gaps[0].to, gaps[0].events)
+        };
+        assert_eq!(add(1000, 1005, Cause::BufferFull), (1, 1000, 1005, 1));
+        assert_eq!(add(1060, 1070, Cause::BufferFull), (1, 1000, 1070, 2));
+        assert_eq!(add(1060, 1070, Cause::NotReceived), (2, 1000, 1070, 2));
+        assert_eq!(add(1131, 1140, Cause::BufferFull).0, 3);
+        for i in 0..2 * MAX_GAPS as u64 {
+            add(10_000 + i * 1000, 10_000 + i * 1000, Cause::Expired);
+        }
+        assert_eq!(spool.collection.gaps.len(), MAX_GAPS);
+    }
+
+    #[test]
+    fn estimates_when_the_buffer_fills() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut rate = Rate::default();
+        assert_eq!(rate.seconds_left(at(0), 1000, 1000), None);
+        for second in 0..=10 {
+            rate.added.push_back((at(second), 100));
+        }
+        // Eleven files of 100 bytes in ten seconds.
+        assert_eq!(rate.seconds_left(at(10), 1100, 1000), Some(10));
+        assert_eq!(rate.seconds_left(at(10), 1_000_000, 11), Some(10));
+        // An idle site stops filling the buffer. A draining one has no deadline.
+        rate.drained = Some(at(10));
+        assert_eq!(rate.seconds_left(at(11), 1100, 1000), None);
+        rate.drained = None;
+        assert_eq!(rate.seconds_left(at(200), 1100, 1000), None);
+    }
+
+    #[test]
+    fn reads_status_files_from_earlier_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("status.json"),
+            br#"{"at":1,"bytes":9,"limit":33554432,"pending":3,"replayed":4,"dropped":5,"errors":6}"#,
+        )
+        .unwrap();
+        let mut spool = Spool::open(dir.path()).unwrap();
+        assert_eq!((spool.status.dropped, spool.status.replayed), (5, 4));
+        assert!(spool.collection.gaps.is_empty());
+        spool.publish();
+        let file = fs::read(dir.path().join("status.json")).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(raw["dropped"], 5);
+        assert_eq!(raw["collection"]["coverage"]["missing"], 0);
     }
 
     #[test]
@@ -381,6 +594,8 @@ mod tests {
         spool.remove(0).unwrap();
         assert_eq!((spool.status.replayed, spool.status.dropped), (1, 2));
         assert_eq!((spool.status.pending, spool.status.bytes), (0, 0));
+        let causes: Vec<_> = spool.collection.gaps.iter().map(|g| g.cause).collect();
+        assert_eq!(causes, [Cause::Unreadable, Cause::Refused]);
     }
 
     #[test]

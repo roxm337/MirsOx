@@ -162,7 +162,7 @@ services:
       SERVER_TOKENS: "off"
       LOGLEVEL: crit
     healthcheck:
-      test: [CMD, curl, -fsS, --max-time, "1", http://127.0.0.1:8090/ready]
+      test: [CMD, sh, /etc/waf/ready.sh]
       interval: 5s
       start_period: 10s
       timeout: 2s

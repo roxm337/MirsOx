@@ -126,9 +126,8 @@ impl Pending {
         }
     }
 
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.sites.is_empty()
+    pub fn len(&self) -> u64 {
+        self.entries.len() as u64
     }
 
     fn forget(&mut self, request: &str) -> Option<Entry> {
@@ -378,7 +377,7 @@ pub mod tests {
         pending.record(&line("shop.test", last, true)).unwrap();
         assert!(pending.take("shop.test", &format!("{last:032x}")).is_some());
         pending.expire(Instant::now() + LIFETIME);
-        assert!(pending.is_empty());
+        assert!(pending.entries.is_empty() && pending.sites.is_empty());
     }
 
     #[test]
