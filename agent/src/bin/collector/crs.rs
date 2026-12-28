@@ -9,17 +9,17 @@ use std::{
 
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"^[0-9/]+ [0-9:]+ \[(info|error)\] [0-9]+#[0-9]+: \*[0-9]+ (?:\[client [0-9a-fA-F:.]+\] )?ModSecurity: (Warning\.|Access denied with code 403 \(phase [12]\)\.) "
+    r"^[0-9/]+ [0-9:]+ \[(info|error)\] [0-9]+#[0-9]+: \*[0-9]+ (?:\[client [0-9a-fA-F:.]+\] )?ModSecurity: (Warning\.|Access denied with code 403 \(phase [1-4]\)\.) "
 ).unwrap()
 });
 static RULE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r#"\[file "/etc/modsecurity.d/owasp-crs/rules/REQUEST-([0-9]{3})-[A-Z0-9-]+\.conf"\] \[line "[0-9]+"\] \[id "([0-9]{6})"\]"#
+    r#"\[file "/etc/modsecurity.d/owasp-crs/rules/(?:REQUEST|RESPONSE)-([0-9]{3})-[A-Z0-9-]+\.conf"\] \[line "[0-9]+"\] \[id "([0-9]{6})"\]"#
 ).unwrap()
 });
 static SCORE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"\[msg "Inbound Anomaly Score Exceeded(?: in phase 1)? \(Total Score: ([0-9]{1,8})\)"\]"#,
+        r#"\[msg "(?:In|Out)bound Anomaly Score Exceeded(?: in phase [13])? \(Total Score: ([0-9]{1,8})\)"\]"#,
     )
     .unwrap()
 });
@@ -48,6 +48,13 @@ fn category(family: u32) -> &'static str {
         942 => "SQL injection",
         943 => "Session fixation",
         944 => "Java attack",
+        950 => "Data leakage",
+        951 => "SQL data leakage",
+        952 => "Java data leakage",
+        953 => "PHP data leakage",
+        954 => "IIS data leakage",
+        955 => "Web shell",
+        956 => "Ruby data leakage",
         _ => "Other CRS rule",
     }
 }
@@ -73,6 +80,9 @@ pub fn demo_marker(line: &str) -> Option<()> {
     }
     Some(())
 }
+
+// CRS numbers its response rules from 950000.
+const RESPONSES: u32 = 950_000;
 
 #[derive(Default)]
 struct Matches {
@@ -122,10 +132,12 @@ impl Pending {
             return None;
         }
         let block = match (&prefix[1], &prefix[2], id) {
-            ("error", msg, 949110 | 949111) if msg.starts_with("Access denied") => {
+            ("error", msg, 949110 | 949111 | 959100 | 959101)
+                if msg.starts_with("Access denied") =>
+            {
                 Some((id, SCORE.captures(line)?[1].parse::<u32>().ok()?))
             }
-            ("info", "Warning.", 911000..=948999) => None,
+            ("info", "Warning.", 911000..=948999 | 950000..=956999) => None,
             _ => return None,
         };
         let now = Instant::now();
@@ -160,16 +172,23 @@ impl Pending {
             return None;
         }
         let (blocking_rule, score) = matches.block?;
+        // Requests and responses are scored separately. List only the rules behind this block.
+        let response = blocking_rule > RESPONSES;
         let rules: Vec<_> = matches
             .rules
             .into_iter()
+            .filter(|(id, _)| (*id > RESPONSES) == response)
             .map(|(id, severity)| {
                 json!({
                     "id":id,"category":category(id/1000),"severity":severity
                 })
             })
             .collect();
-        Some(json!({"blocking_rule":blocking_rule,"score":score,"rules":rules}))
+        let mut evidence = json!({"blocking_rule":blocking_rule,"score":score,"rules":rules});
+        if response {
+            evidence["response"] = json!(true);
+        }
+        Some(evidence)
     }
 }
 
@@ -216,6 +235,44 @@ mod tests {
                 .is_none()
         );
         assert!(pending.take("shop.test", ID).is_none());
+    }
+
+    fn response(block: bool) -> String {
+        let line = sample(block);
+        if block {
+            line.replace("(phase 2)", "(phase 4)")
+                .replace("REQUEST-949", "RESPONSE-959")
+                .replace("949110", "959100")
+                .replace("Inbound", "Outbound")
+                .replace("Score: 10", "Score: 4")
+        } else {
+            line.replace("REQUEST-941", "RESPONSE-950")
+                .replace("941100", "950130")
+        }
+    }
+
+    #[test]
+    fn response_blocks_list_only_response_rules() {
+        let mut pending = Pending::new();
+        for line in [sample(false), response(false), response(true)] {
+            pending.record(&line).unwrap();
+        }
+        let event = pending.take("shop.test", ID).unwrap();
+        assert_eq!(event["response"], true);
+        assert_eq!(event["blocking_rule"], 959100);
+        assert_eq!(event["score"], 4);
+        assert_eq!(
+            event["rules"],
+            json!([{"id":950130,"category":"Data leakage","severity":2}])
+        );
+        // A page can trip a leakage rule without reaching the threshold.
+        for line in [sample(false), response(false), sample(true)] {
+            pending.record(&line).unwrap();
+        }
+        let event = pending.take("shop.test", ID).unwrap();
+        assert_eq!(event["rules"][0]["id"], 941100);
+        assert_eq!(event["rules"].as_array().unwrap().len(), 1);
+        assert!(event.get("response").is_none());
     }
 
     #[test]

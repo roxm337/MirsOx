@@ -283,7 +283,8 @@ function crsEvidence(e) {
         '<p class="muted">For this client and site, ending at this request.</p>';
   return `<section class="crsEvidence">
     <h3>OWASP CRS evidence</h3>
-    ${pair("Inbound anomaly score", score)}
+    ${e.crs.response ? "<p>The application answered, and CRS stopped the response. The visitor may have received part of it. This does not count toward automatic bans.</p>" : ""}
+    ${pair(e.crs.response ? "Outbound anomaly score" : "Inbound anomaly score", score)}
     ${pair("Blocking rule", blocking_rule)}
     ${strikes}
     ${

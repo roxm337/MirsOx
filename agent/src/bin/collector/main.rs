@@ -126,7 +126,13 @@ fn known(s: &str) -> bool {
 fn classify(status: i16, reason: &str, origin: &str) -> (&'static str, String) {
     let (action, reason) = if !matches!(origin, "" | "-") {
         if status >= 500 {
-            ("error", "upstream")
+            // Do not blame an application that answered normally on its last attempt.
+            let answered = origin
+                .rsplit([',', ':', ' '])
+                .next()
+                .and_then(|s| s.parse().ok());
+            let healthy = answered.is_some_and(|code: i16| code < 500);
+            ("error", if healthy { "gateway" } else { "upstream" })
         } else if let Some(observed) = reason.strip_prefix("observe-").filter(|r| known(r)) {
             ("observed", observed)
         } else {
@@ -143,6 +149,12 @@ fn classify(status: i16, reason: &str, origin: &str) -> (&'static str, String) {
         }
     };
     (action, reason.into())
+}
+
+// The application had already answered, so nginx reports whatever status it had left, often
+// 503. Record what CRS decided. The separate reason keeps these out of client strikes.
+fn response_block(evidence: Option<&serde_json::Value>) -> bool {
+    evidence.is_some_and(|e| e["response"] == true)
 }
 
 fn client_ref(key: &Signer, site: &str, ip: IpAddr) -> String {
@@ -325,12 +337,17 @@ impl Batch {
                     return;
                 }
                 health.timing(duration, &origin_s, &check_s, &check_status, &agent_us);
-                let (action, why) = classify(status, &reason, &origin);
-                self.evidence.push(if why == "inspection" {
-                    evidence.map(|e| *e)
+                let ((action, why), status) = if response_block(evidence.as_deref()) {
+                    (("blocked", "response".into()), 403)
                 } else {
-                    None
-                });
+                    (classify(status, &reason, &origin), status)
+                };
+                self.evidence
+                    .push(if matches!(why.as_str(), "inspection" | "response") {
+                        evidence.map(|e| *e)
+                    } else {
+                        None
+                    });
                 self.sites.push(site.id.clone());
                 self.ids.push(id.into());
                 self.times.push(time);
@@ -740,6 +757,60 @@ mod tests {
             ("observed", "malicious".into())
         );
         assert_eq!(classify(429, "quota", "-"), ("limited", "quota".into()));
+        assert_eq!(classify(502, "allow", "502"), ("error", "upstream".into()));
+        assert_eq!(
+            classify(503, "allow", "502, 200"),
+            ("error", "gateway".into())
+        );
+        assert_eq!(
+            classify(502, "allow", "200, 502"),
+            ("error", "upstream".into())
+        );
+    }
+
+    #[test]
+    fn stopped_responses_are_crs_blocks() {
+        let event = |evidence: Option<serde_json::Value>, status, origin: &str| {
+            let mut batch = Batch::default();
+            let packet = serde_json::json!({
+                "site":"shop.test","id":"0".repeat(32),"ip":"192.0.2.1","method":"GET",
+                "route":"pages","reason":"allow","status":status,"origin":origin,
+                "duration":0.01,"time":1.0
+            });
+            let mut packet: Request = serde_json::from_value(packet).unwrap();
+            packet.evidence = evidence.map(Box::new);
+            let site = Site {
+                id: "shop".into(),
+                host: "shop.test".into(),
+                routes: vec![],
+                client_ip: None,
+                crs_bans: None,
+                geo: Default::default(),
+            };
+            batch.add(
+                Packet::Request(Box::new(packet)),
+                &HashMap::from([(site.host.clone(), site)]),
+                &Signer::new_from_slice(b"fixture").unwrap(),
+                &mut Receiver::default(),
+                &Default::default(),
+            );
+            (
+                batch.actions.remove(0),
+                batch.reasons.remove(0),
+                batch.statuses.remove(0),
+                batch.evidence.remove(0),
+            )
+        };
+        let crs = serde_json::json!({"blocking_rule":959100,"score":4,"rules":[],"response":true});
+        // nginx reports 503 or 200, depending on the protocol and on what it had sent.
+        for status in [503, 200] {
+            assert_eq!(
+                event(Some(crs.clone()), status, "200"),
+                ("blocked".into(), "response".into(), 403, Some(crs.clone()))
+            );
+        }
+        let (action, _, status, evidence) = event(None, 200, "200");
+        assert_eq!((action.as_str(), status, evidence), ("allowed", 200, None));
     }
     #[test]
     fn stable_client_identity() {
