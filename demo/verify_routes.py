@@ -59,6 +59,12 @@ http {
         listen 8443 ssl;
         ssl_certificate /certs/origin.crt;
         ssl_certificate_key /certs/origin.key;
+        # Answers after three seconds.
+        location ~ ^/(slow|patient) {
+            auth_basic closed;
+            auth_basic_user_file /dev/null;
+            auth_delay 3s;
+        }
         location / {
             return 200 '{"address":"$server_addr","sni":"$ssl_server_name","path":"$request_uri",
                 "leaked":"SPOOFED","custom":"$http_x_custom","client":"$http_x_real_ip"}';
@@ -157,6 +163,7 @@ bots = "observe"
 """
 
 
+PROXY = 'client_ip = {header="X-Forwarded-For", trusted_proxies=["127.0.0.1/32"]}\n'
 REFUSED = ("wrong-name", "wrong-authority", "public-authority", "missing")
 SITES = {
     **{name: site(name, name) for name in ("address", "name", *REFUSED)},
@@ -167,6 +174,7 @@ SITES = {
             "login-file": ("/wp-login.php", ""),
             "known": ("/.well-known", ""),
             "upload": ("/upload", 'body_limit="5MiB"'),
+            "slow": ("/slow", "idle_seconds=1"),
             "pages": ("/", ""),
         },
     ),
@@ -190,10 +198,20 @@ routes = ["members"]
 attack_until = {int(time.time()) + 3600}
 """,
     ),
-    "proxied": site(
-        "proxied",
-        settings='client_ip = {header="X-Forwarded-For", '
-        'trusted_proxies=["127.0.0.1/32"]}',
+    "fixed": site(
+        "fixed",
+        "address",
+        routes={"slow": ("/slow", "idle_seconds=1"), "pages": ("/", "")},
+    ),
+    "proxied": site("proxied", settings=PROXY),
+    "narrow": site(
+        "narrow",
+        settings=PROXY + "client_limits = {requests_per_second=1, burst=2}",
+    ),
+    "wide": site(
+        "wide",
+        settings=PROXY + "client_limits = {requests_per_second=900, burst=900, "
+        "connections=300}",
     ),
 }
 
@@ -328,6 +346,15 @@ def origins(stack):
         assert not stack.seen(name), name
     print("Origins by address and name, with refused certificates, passed", flush=True)
 
+    # A silent origin times out, and the site stays available to other requests.
+    for name in ("shop", "fixed"):
+        started = time.monotonic()
+        assert stack.visit(name, "/slow")[0] == 504
+        assert time.monotonic() - started < 3
+        assert stack.visit(name)[0] == 200, name
+    assert stack.visit("shop", "/patient")[0] == 401
+    print("Idle limits and a silent origin passed", flush=True)
+
     # Another container takes the old address, so the origin returns with a new one.
     compose("stop", "-t", "1", "fixture")
     compose("up", "--no-build", "--no-deps", "-d", "spare")
@@ -446,10 +473,10 @@ def hardening(stack):
     print("Identity headers, HTTP/2, IPv6 and explicit capacity passed", flush=True)
 
     # The burst limit counts an IPv6 /64 as one client, like quotas and bans.
-    def burst(addresses):
+    def burst(name, addresses):
         requests = "next\n".join(
-            f"""url = https://proxied.test:8443/
-resolve = proxied.test:8443:127.0.0.1
+            f"""url = https://{name}.test:8443/
+resolve = {name}.test:8443:127.0.0.1
 header = "X-Forwarded-For: {address}"
 output = /dev/null
 write-out = "%{{http_code}}\\n"
@@ -480,10 +507,13 @@ user-agent = Mozilla/5.0
         assert len(codes) == 240 and set(codes) <= {"200", "429"}, codes
         return codes.count("429")
 
-    assert burst(f"2001:db8:5:6::{i:x}" for i in range(1, 241)) > 20
-    assert burst(f"2001:db8:6:{i:x}::1" for i in range(1, 241)) == 0
-    assert burst(f"::ffff:192.0.2.{i}" for i in range(1, 241)) == 0
-    print("One burst limit per IPv6 network passed", flush=True)
+    one = [f"2001:db8:5:6::{i:x}" for i in range(1, 241)]
+    assert burst("proxied", one) > 20
+    assert burst("proxied", (f"2001:db8:6:{i:x}::1" for i in range(1, 241))) == 0
+    assert burst("proxied", (f"::ffff:192.0.2.{i}" for i in range(1, 241))) == 0
+    assert burst("narrow", one) > 200
+    assert burst("wide", one) == 0
+    print("Client limits and IPv6 networks passed", flush=True)
 
     # The verification endpoint. A ban applies, and only refusals by CRS are recorded.
     page = stack.visit("windows", "/members", headers={"Accept": "text/html"})[1]
@@ -563,7 +593,8 @@ def changing(stack):
     assert stored() == [2, 1]
     publish({"rules": []})
     planned = bootstrap("plan")
-    summary = "login renamed to signin, known removed, login-file removed, search added"
+    summary = "login renamed to signin, known removed, login-file removed, "
+    summary += "slow removed, search added"
     assert f"revision 4   {summary} with 1000 requests" in planned, planned
     assert stored() == [3, 2, 1]
     stack.apply("--force-recreate")

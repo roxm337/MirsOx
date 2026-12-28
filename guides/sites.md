@@ -138,6 +138,26 @@ A JSON document or form with 1,000 or more values receives 400. Set `WAF_ARGUMEN
 
 CRS refuses a request with an `Expect` header, which curl and some client libraries add to large uploads. Turn it off in the client, such as with `curl -H "Expect:"`.
 
+## Limits per client
+
+Every site has a limit per client address on top of the quotas in the console. It applies before inspection, so it protects the CPU of the gateway. An IPv6 /64 network counts as one client. Above the limit, the visitor receives 429 and Traffic explorer shows the reason `burst`.
+
+```toml
+client_limits = { requests_per_second = 40, burst = 80, connections = 80 }
+```
+
+These are the defaults. Each number can be from 1 to 10,000, and you can leave out the ones that you do not change. Raise them if many people share one address, such as an office, or if a page loads more than 80 files at once. With HTTP/2, `connections` counts requests that are open at the same time.
+
+## Slow answers and WebSockets
+
+The gateway closes a request or WebSocket when the origin sends nothing for 75 seconds. Set `idle_seconds` on a route to change that, from 1 to 3,600. For a WebSocket, a ping from the application every minute also keeps it open. Every open WebSocket counts toward `connections` of its client.
+
+```toml
+{ id = "socket", path = "/socket.io", websocket = true, idle_seconds = 300 }
+```
+
+MirsOx checks the request that opens a WebSocket and not the messages inside it. Give WebSockets their own route, because a WebSocket route cannot use browser protection.
+
 ## Site profile
 
 **System health → Edit site profile** lets an operator set a display name and responsible team for the selected site. Both are visible to viewers. Saving checks the profile revision and records an audit entry. Deployment bindings remain under host control.

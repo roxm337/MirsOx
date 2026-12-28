@@ -621,6 +621,13 @@ function databaseStatus(data) {
     (!g.asn && !g.country ? pair("Local IP databases", "None loaded") : "")
   );
 }
+function clientLimits(limits) {
+  const l = limits || { requests_per_second: 40, burst: 80, connections: 80 };
+  return pair(
+    "Limits per client",
+    `${num(l.requests_per_second)} requests/s · burst ${num(l.burst)} · ${num(l.connections)} connections`,
+  );
+}
 function pathMatching(paths) {
   if (!paths) return "";
   const aliases = Object.entries(paths.aliases).map(([a, b]) => a + " = " + b);
@@ -647,7 +654,7 @@ function health(o, s, { feeds, resources, databases }) {
  ${pair("CRS automatic bans", site.crs_bans ? site.crs_bans.threshold + " blocks / 15 min · " + site.crs_bans.seconds + "s to " + site.crs_bans.max_seconds + "s" : "Off · observation only")}
  ${session.all_sites === false ? "" : databaseStatus(databases)}
  ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
- ${pathMatching(site.paths)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
+ ${pathMatching(site.paths)}${clientLimits(site.client_limits)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
  ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP") + " · " + (r.body_limit || site.body_limit || "1MiB") + " body")).join("")}
  <div class="row"><button data-page="policies">Review policies</button></div></section></div>`;
 }

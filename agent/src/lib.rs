@@ -33,6 +33,8 @@ pub struct Site {
     pub paths: paths::Paths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_limit: Option<limits::Size>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_limits: Option<limits::ClientLimits>,
 }
 impl Site {
     pub fn body_limit(&self, route: &Route) -> limits::Size {
@@ -88,6 +90,9 @@ pub struct Route {
     pub websocket: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_limit: Option<limits::Size>,
+    /// How long the origin may stay silent, 75 seconds by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_seconds: Option<u32>,
     /// The ID that stored policies used for this route before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_from: Option<String>,

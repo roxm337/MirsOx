@@ -53,6 +53,33 @@ impl From<Size> for String {
     }
 }
 
+/// Limits per client that apply before inspection, on top of the route quotas.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ClientLimits {
+    pub requests_per_second: u32,
+    pub burst: u32,
+    pub connections: u32,
+}
+
+impl Default for ClientLimits {
+    fn default() -> Self {
+        Self {
+            requests_per_second: 40,
+            burst: 80,
+            connections: 80,
+        }
+    }
+}
+
+impl ClientLimits {
+    pub fn valid(&self) -> bool {
+        [self.requests_per_second, self.burst, self.connections]
+            .iter()
+            .all(|n| (1..=10000).contains(n))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

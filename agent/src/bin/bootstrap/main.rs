@@ -6,7 +6,9 @@ mod origin;
 mod preflight;
 use mirsox_agent::{
     ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
-    limits::Size, paths::Paths, publish, snapshot, validate,
+    limits::{ClientLimits, Size},
+    paths::Paths,
+    publish, snapshot, validate,
 };
 use origin::Origin;
 use regex::Regex;
@@ -44,6 +46,7 @@ struct Registration {
     #[serde(default)]
     paths: Paths,
     body_limit: Option<Size>,
+    client_limits: Option<ClientLimits>,
 }
 
 struct Plan {
@@ -91,9 +94,17 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
             geo,
             paths: entry.paths,
             body_limit: entry.body_limit,
+            client_limits: entry.client_limits,
         };
         if site.crs_bans.as_ref().is_some_and(|b| !b.valid()) {
             return Err("Invalid CRS ban threshold or duration".into());
+        }
+        if site.client_limits.is_some_and(|limits| !limits.valid()) {
+            return Err("Client limits must be between 1 and 10000".into());
+        }
+        let silent = site.routes.iter().filter_map(|route| route.idle_seconds);
+        if silent.into_iter().any(|s| !(1..=3600).contains(&s)) {
+            return Err("idle_seconds must be between 1 and 3600".into());
         }
         if !id.is_match(&site.id)
             || site.host.len() > 253
@@ -208,6 +219,18 @@ fn server(
 ) -> (String, Value) {
     let mut records = Vec::new();
     let mut locations = String::new();
+    let limits = site.client_limits.unwrap_or_default();
+    let rate = limits.requests_per_second;
+    // Sites with the default rate share one zone. Its keys start with the hostname.
+    let (zone, limiter) = if rate == ClientLimits::default().requests_per_second {
+        Default::default()
+    } else {
+        let zone = format!("_{}", site.id);
+        let line = format!(
+            "limit_req_zone \"$server_name:$client_network\" zone=visitor{zone}:10m rate={rate}r/s;\n"
+        );
+        (zone, line)
+    };
     for location in locations::locations(site) {
         records.push(location.describe(site));
         let Some(route) = location.route else {
@@ -226,6 +249,10 @@ fn server(
             name = origin.tls_name(),
             ca = origin.bundle(),
             body = site.body_limit(route).bytes(),
+            zone = zone,
+            burst = limits.burst,
+            connections = limits.connections,
+            idle = route.idle_seconds.unwrap_or(75),
             id = site.id
         ));
     }
@@ -258,7 +285,7 @@ fn server(
         locations = locations
     );
     (
-        config,
+        limiter + &config,
         inventory::binding(site, origin, path_parameters, records),
     )
 }
@@ -512,6 +539,44 @@ shop={requests=1,seconds=10}
         for old in ["shop", "", "Cart", "a b"] {
             let route = format!("{{id=\"shop\",renamed_from=\"{old}\",");
             assert!(site(&route).is_err(), "{old}");
+        }
+    }
+    #[test]
+    fn client_limits_and_silence_are_bounded() {
+        let nginx = compile(FIXTURE).unwrap().nginx;
+        for line in [
+            "limit_req zone=visitor burst=80 nodelay;",
+            "limit_conn connections 80;",
+            "proxy_read_timeout 75s;",
+        ] {
+            assert_eq!(nginx.matches(line).count(), 2, "{line}");
+        }
+        assert!(!nginx.contains("limit_req_zone"));
+        let site = |limits: &str, route: &str| {
+            let raw = FIXTURE.replace("host=", &format!("client_limits={{{limits}}}\nhost="));
+            compile(&raw.replace("path=\"/cart/\"", &format!("path=\"/cart/\"{route}")))
+        };
+        let nginx = site("requests_per_second=5,burst=9", ",idle_seconds=600");
+        let nginx = nginx.unwrap().nginx;
+        for line in [
+            "zone=visitor_shop:10m rate=5r/s;",
+            "limit_req zone=visitor_shop burst=9 nodelay;",
+            "limit_conn connections 80;",
+            "proxy_read_timeout 600s;",
+        ] {
+            assert!(nginx.contains(line), "{line}");
+        }
+        assert!(site("connections=200", "").is_ok());
+        for limits in [
+            "burst=0",
+            "connections=10001",
+            "requests_per_second=-1",
+            "rate=5",
+        ] {
+            assert!(site(limits, "").is_err(), "{limits}");
+        }
+        for idle in [0, 3601] {
+            assert!(site("", &format!(",idle_seconds={idle}")).is_err());
         }
     }
     #[test]

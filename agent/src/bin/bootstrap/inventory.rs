@@ -35,6 +35,9 @@ pub fn binding(site: &Site, origin: &Origin, parameters: bool, locations: Vec<Va
         "checks":["sni","host","path"],
         "locations":locations
     });
+    if let Some(limits) = site.client_limits {
+        value["client_limits"] = json!(limits);
+    }
     if !site.paths.is_default() {
         value["paths"] = json!(site.paths);
     }

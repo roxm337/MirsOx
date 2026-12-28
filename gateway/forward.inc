@@ -1,8 +1,6 @@
 set $waf_method $request_method;
 auth_request_set $crawler $upstream_http_x_crawler;
 auth_request_set $matched_rule $upstream_http_x_rule;
-limit_req zone=visitor burst=80 nodelay;
-limit_conn connections 80;
 auth_request /_waf_check;
 auth_request_set $check_seconds $upstream_response_time;
 auth_request_set $check_status $upstream_status;
@@ -21,7 +19,6 @@ proxy_ssl_verify on;
 # Room for a private root with two intermediate authorities.
 proxy_ssl_verify_depth 3;
 proxy_connect_timeout 3s;
-proxy_read_timeout 75s;
 proxy_send_timeout 20s;
 proxy_set_header Upgrade $upgrade_to;
 proxy_set_header Connection $upstream_connection;
