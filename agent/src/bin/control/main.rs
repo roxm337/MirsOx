@@ -37,6 +37,7 @@ struct Services {
     config: Deployment,
     pool: Pool,
     enforcement: Pool,
+    sessions: Pool,
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
     shared: Option<accounts::Shared>,
@@ -69,6 +70,9 @@ const BUSY: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "Too many concurrent 
 const READERS: usize = 6;
 const VIEWERS: usize = 4;
 const WRITERS: usize = 2;
+// Every request from a named account looks up its session first. These connections
+// serve nothing else, so slow reads cannot hold up sign-ins, bans or publication.
+const SESSIONS: usize = 2;
 const WAIT: Duration = Duration::from_secs(3);
 
 impl IntoResponse for Error {
@@ -98,6 +102,9 @@ impl App {
     }
     async fn enforcement(&self) -> Api<deadpool_postgres::Object> {
         self.0.enforcement.get().await.map_err(|_| STORAGE)
+    }
+    async fn sessions(&self) -> Api<deadpool_postgres::Object> {
+        self.0.sessions.get().await.map_err(|_| STORAGE)
     }
     fn site(&self, id: &str) -> Api<&mirsox_agent::Site> {
         self.0
@@ -284,6 +291,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     reads.options("-c statement_timeout=10000");
     let pool = connect(reads, READERS)?;
     let enforcement = connect(database("waf_control")?, WRITERS)?;
+    let mut accounts = database("waf_control")?;
+    accounts.options("-c statement_timeout=3000");
+    let sessions = connect(accounts, SESSIONS)?;
     let cache = mirsox_agent::cache("control")?
         .get_connection_manager_with_config(
             redis::aio::ConnectionManagerConfig::new()
@@ -304,6 +314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config,
         pool,
         enforcement,
+        sessions,
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
         shared,

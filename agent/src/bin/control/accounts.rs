@@ -145,7 +145,7 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
         .map_err(|_| Error(StatusCode::TOO_MANY_REQUESTS, "Try again shortly"))?;
     // Reserve an attempt before starting expensive work. Release the pool
     // connection while Argon2 runs, even if the client has disconnected.
-    let row = app.db().await?.query_opt(
+    let row = app.sessions().await?.query_opt(
         "UPDATE console_accounts SET
            attempts=CASE WHEN window_start<=now()-interval '1 minute' THEN 1 ELSE attempts+1 END,
            window_start=CASE WHEN window_start<=now()-interval '1 minute' THEN now() ELSE window_start END
@@ -181,7 +181,7 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
         Sha256::digest(random::<32>().map_err(|_| STORAGE)?)
     );
     let digest = Sha256::digest(token.as_bytes()).to_vec();
-    let mut db = app.db().await?;
+    let mut db = app.sessions().await?;
     let tx = db.transaction().await?;
     // Only one concurrent submission can consume this authenticator step.
     let updated = tx
@@ -271,7 +271,9 @@ pub struct Identity {
 impl Identity {
     pub async fn active(&self, app: &App) -> bool {
         let Some(key) = &self.digest else { return true };
-        let Ok(db) = app.db().await else { return false };
+        let Ok(db) = app.sessions().await else {
+            return false;
+        };
         matches!(
             db.query_opt(
                 "SELECT 1 FROM console_sessions WHERE digest=$1 AND expires>now()",
@@ -310,7 +312,7 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         .filter(|t| t.len() == 69 && t.starts_with(b"acct-"))
         .ok_or(DENIED)?;
     let digest = Sha256::digest(token).to_vec();
-    let db = app.db().await?;
+    let db = app.sessions().await?;
     let lookup = db
         .prepare_cached(
             "SELECT a.name,a.grants FROM console_sessions s JOIN console_accounts a USING(name)
@@ -367,7 +369,7 @@ pub async fn logout(
     Extension(user): Extension<Identity>,
 ) -> Api<StatusCode> {
     if let Some(key) = user.digest {
-        app.db()
+        app.sessions()
             .await?
             .execute("DELETE FROM console_sessions WHERE digest=$1", &[&key])
             .await?;
