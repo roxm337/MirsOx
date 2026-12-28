@@ -648,7 +648,7 @@ function health(o, s, { feeds, resources, databases }) {
  ${session.all_sites === false ? "" : databaseStatus(databases)}
  ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
  ${pathMatching(site.paths)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
- ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP"))).join("")}
+ ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP") + " · " + (r.body_limit || site.body_limit || "1MiB") + " body")).join("")}
  <div class="row"><button data-page="policies">Review policies</button></div></section></div>`;
 }
 function revision(s) {

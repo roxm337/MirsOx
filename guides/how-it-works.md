@@ -22,7 +22,7 @@ The gateway terminates TLS, checks host and SNI, selects a fixed upstream and ro
 
 Each worker keeps up to 32 idle origin connections per site for up to four seconds and retires connections after 1,000 requests. Configure origins to keep idle connections open longer than that. If an origin closes a reused connection, nginx retries once. It never repeats a request such as POST after sending it.
 
-Requests with an encoded separator, dot segment, repeated slash, `#` or `;` in the path receive 400, because the gateway, rule engine and origin could read them differently. Add `path_parameters = true` to a `[[sites]]` entry only if the application needs `;` in paths. On servers that ignore the text after `;`, path rules and route limits can then be sidestepped.
+Requests with an encoded separator, dot segment, repeated slash, `#` or `;` in the path receive 400, because the gateway, rule engine and origin could read them differently. Add `path_parameters = true` to a `[[sites]]` entry only if the application needs `;` in paths. On servers that ignore the text after `;`, path rules and route limits can then be sidestepped. Letter case and front controllers can have the same effect. See [origins that serve one page under several paths](sites.md#origins-that-serve-one-page-under-several-paths).
 
 The gateway removes common client-address and identity headers, such as `X-Client-IP` and `Remote-User`, before forwarding. HTTPS origins must present a valid certificate for their [configured name](sites.md#origins).
 

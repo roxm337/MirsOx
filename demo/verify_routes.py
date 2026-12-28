@@ -2,13 +2,16 @@
 
 import http.client
 import json
+import os
 import socket
 import ssl
 import subprocess
 import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
-from verify import COMPOSE_FILES, compose, eventually
+from verify import COMPOSE_FILES, ROOT, compose, eventually
 
 IMAGE = "owasp/modsecurity-crs:4.25-nginx-202612220412-lts"
 # One nginx stands in for every origin and reports what it received.
@@ -95,7 +98,7 @@ def issue(folder, name, signer=None, hosts=()):
     )
 
 
-def site(name, origin="plain", settings="", routes=None):
+def site(name, origin="plain", settings="", routes=None, policy=""):
     """One [[sites]] entry. Routes map an ID to a path and further TOML fields."""
     routes = routes or {"pages": ("/", "")}
     listed = ", ".join(
@@ -103,7 +106,7 @@ def site(name, origin="plain", settings="", routes=None):
         for key, (path, more) in routes.items()
     )
     quotas = "\n".join(
-        f"{key} = {{requests={3 if key == 'login' else 1000}, seconds=30}}"
+        f"{key} = {{requests={3 if key.startswith('login') else 1000}, seconds=30}}"
         for key in routes
     )
     return f"""
@@ -117,7 +120,44 @@ routes = [{listed}]
 bots = "observe"
 [sites.initial.quotas]
 {quotas}
+{policy}
 """
+
+
+REFUSED = ("wrong-name", "wrong-authority", "public-authority", "missing")
+SITES = {
+    **{name: site(name, name) for name in ("address", "name", *REFUSED)},
+    "shop": site(
+        "shop",
+        routes={
+            "login": ("/login", ""),
+            "login-file": ("/wp-login.php", ""),
+            "known": ("/.well-known", ""),
+            "upload": ("/upload", 'body_limit="5MiB"'),
+            "pages": ("/", ""),
+        },
+    ),
+    # An origin that ignores letter case and has a front controller.
+    "windows": site(
+        "windows",
+        settings='paths = {ignore_case=true, aliases={"/index.php"="/"}}\n'
+        'body_limit = "2MiB"',
+        routes={
+            "login": ("/login", ""),
+            "members": ("/members", ""),
+            "pages": ("/", ""),
+        },
+        policy=f"""
+[[sites.initial.rules]]
+id = "deny-admin"
+action = "block"
+path = "/admin"
+[sites.initial.defense]
+routes = ["members"]
+attack_until = {int(time.time()) + 3600}
+""",
+    ),
+}
 
 
 class Stack:
@@ -125,11 +165,7 @@ class Stack:
         self.config = folder / "sites.toml"
         self.certs = folder / "certs"
         self.certs.mkdir()
-        self.sites = {
-            name: site(name, origin=name)
-            for name in ("address", "name", "wrong-name", "wrong-authority")
-            + ("public-authority", "missing")
-        }
+        self.sites = dict(SITES)
         self.issue_all()
         (folder / "origin.conf").write_text(ORIGIN)
         shared = [f"{folder}/origin.conf:/fixture/origin.conf:ro"]
@@ -168,7 +204,7 @@ class Stack:
         issue(self.certs, "issuing", "policy")
         issue(self.certs, "origin", "issuing", ["app.origin.test"])
         issue(self.certs, "other")
-        public = ["shop", *self.sites]
+        public = list(self.sites)
         issue(self.certs, "visitors", "root", [f"{name}.test" for name in public])
         read = {
             name: (self.certs / f"{name}.crt").read_text()
@@ -226,6 +262,17 @@ class Stack:
         finally:
             conn.close()
 
+    def api(self, path, data=None, method=None):
+        token = (ROOT / ".runtime/admin_token").read_text().strip()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.admin}/v1/sites/{path}",
+            None if data is None else json.dumps(data).encode(),
+            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method=method,
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read() or b"null")
+
     def seen(self, name):
         logs = compose("logs", "--no-log-prefix", "fixture").splitlines()
         return [line for line in logs if line.startswith(f"SEEN {name}.test ")]
@@ -237,7 +284,7 @@ def origins(stack):
         eventually(lambda name=name: stack.visit(name)[0] == 200)
         reply = json.loads(stack.visit(name)[1])
         assert reply["sni"] == "app.origin.test" and reply["address"] == first, reply
-    for name in ("wrong-name", "wrong-authority", "public-authority", "missing"):
+    for name in REFUSED:
         assert stack.visit(name, body="{}")[0] == 502, name
         assert not stack.seen(name), name
     print("Origins by address and name, with refused certificates, passed", flush=True)
@@ -253,10 +300,85 @@ def origins(stack):
     print("A name follows its origin to a new address", flush=True)
 
 
+def matching(stack):
+    def statuses(name, *paths, **options):
+        return [stack.visit(name, path, **options)[0] for path in paths]
+
+    # By default only the exact letter case belongs to a route.
+    assert statuses("shop", *["/login"] * 4, "/Login") == [200] * 3 + [429, 200]
+    files = ["/wp-login.php"] * 3 + ["/wp-login.php/x", "/wp-login.phpx"]
+    assert statuses("shop", *files) == [200] * 3 + [429, 200]
+    assert statuses("shop", "/.well-known/security.txt", "/a/../b") == [200, 400]
+
+    paths = ["/login", "/Login", "/index.php/LOGIN", "/INDEX.PHP/login/next"]
+    assert statuses("windows", *paths) == [200] * 3 + [429]
+    blocked = ("/admin", "/Admin/users", "/index.php/ADMIN")
+    assert statuses("windows", *blocked) == [403] * 3
+    assert statuses("windows", "/administrator", "/index.php") == [200, 200]
+    for path in ("/members", "/MEMBERS/list", "/Index.php/Members"):
+        status, page = stack.visit("windows", path, headers={"Accept": "text/html"})
+        assert status == 403 and b"data-ticket" in page, path
+    unclear = ("/index.php/index.php/login", "/lo%C5%BFin", "/%E2%84%AAey")
+    unclear += ("/login.", "/login%20/next", "/%FF")
+    assert statuses("windows", *unclear) == [400] * len(unclear)
+    assert statuses("shop", "/index.php/index.php", "/login.") == [200, 200]
+    # The origin still receives the path as the visitor sent it.
+    arabic = "/%D9%85%D8%B1%D8%AD%D8%A8%D8%A7"
+    for path in ("/Index.php/News", arabic):
+        assert json.loads(stack.visit("windows", path)[1])["path"] == path
+    eventually(
+        lambda: any(
+            (e["status"], e["action"], e["route"]) == (400, "rejected", "pages")
+            for e in stack.api("windows/events")["events"]
+        )
+    )
+    print("File names, letter case and front controllers passed", flush=True)
+
+
+def document(size, end=""):
+    """A JSON body of exactly size bytes."""
+    head, tail = b'{"input":"', end.encode() + b'"}'
+    words = b"plain words " * (size // 12 + 1)
+    return head + words[: size - len(head) - len(tail)] + tail
+
+
+def bodies(stack):
+    # Slow to inspect: the time must not count against the policy check that follows.
+    items = json.dumps(["plain words " * 90] * 960).encode()
+    assert len(items) < 1 << 20 and stack.visit("shop", "/", items)[0] == 200
+    attack = "<script>alert(1)</script>"
+    limits = {
+        ("shop", "/upload"): 5 << 20,
+        ("shop", "/"): 1 << 20,
+        ("windows", "/"): 2 << 20,
+    }
+    for (name, path), limit in limits.items():
+        started = time.monotonic()
+        assert stack.visit(name, path, document(limit))[0] == 200, (name, path)
+        print(f"  {limit >> 20} MiB of JSON took {time.monotonic() - started:.1f} s")
+        assert stack.visit(name, path, document(limit, attack))[0] == 403, (name, path)
+        over = document(limit + 1)
+        before = len(stack.seen(name))
+        assert stack.visit(name, path, over)[0] == 413, (name, path)
+        # An iterator goes out in chunks, without a length to refuse up front.
+        chunks = (over[i : i + 65536] for i in range(0, len(over), 65536))
+        assert stack.visit(name, path, chunks)[0] == 413, (name, path)
+        assert len(stack.seen(name)) == before
+    boundary = "limit-test"
+    part = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+    part += 'filename="a.png"\r\nContent-Type: image/png\r\n\r\n'
+    upload = part.encode() + os.urandom(4 << 20) + f"\r\n--{boundary}--\r\n".encode()
+    kind = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    assert stack.visit("shop", "/upload", upload, headers=kind)[0] == 200
+    print("Body limits match inspection on every route", flush=True)
+
+
 def run(folder):
     stack = Stack(folder)
     stack.start()
     origins(stack)
+    matching(stack)
+    bodies(stack)
 
 
 if __name__ == "__main__":

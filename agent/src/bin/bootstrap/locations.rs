@@ -93,11 +93,12 @@ pub fn locations(site: &Site) -> Vec<Location<'_>> {
 }
 
 impl Location<'_> {
-    pub fn describe(&self) -> Value {
+    pub fn describe(&self, site: &Site) -> Value {
         let mut record = match self.route {
             Some(route) => json!({
                 "match":self.pattern, "class":self.class, "route":route.id,
                 "owner":"gateway", "action":"forward", "websocket_handshake":route.websocket,
+                "body_limit":site.body_limit(route).bytes(),
                 "checks":["burst","connections","crs","agent"]
             }),
             None => json!({

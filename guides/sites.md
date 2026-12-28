@@ -18,7 +18,7 @@ It lists domain, origin, transport, route count, certificate expiry and configur
 
 Use [demo/sites.toml](../demo/sites.toml) as the deployment contract. Add an approved [origin](#origins). Then add the site with stable IDs, a unique lowercase hostname, one quota per route and matching `.runtime/certs/<id>.crt` and `.key`. Only the operator can edit these bindings.
 
-Routes match the path and its children on a segment boundary across all methods. The longest match wins. A root route is an explicit fallback. Without it, unmatched requests return 404. All sites share the same CRS settings and 1 MiB body limit in this build. Recreate the stack after changing origins, certificates or routes. The bootstrap job seeds only new sites. Existing site policies come from PostgreSQL. Changing the route ID set of an existing site needs a policy migration. Never recycle a site ID for a different customer.
+Recreate the stack after changing origins, certificates or routes. The bootstrap job seeds only new sites. Existing site policies come from PostgreSQL. Never recycle a site ID for a different customer.
 
 Review the [ingress inventory](ingress.md) before rollout and compare it with the rendered files after startup. Keep deployment-specific inventories private.
 
@@ -62,6 +62,54 @@ docker compose exec gateway curl -sv -o /dev/null --cacert /certs/wiki-ca.pem \
 ```
 
 A name that you added with `extra_hosts` is not in DNS. Use the address itself instead, or set `resolve = false` to look the name up once at start. With `resolve = false`, an unknown name stops the gateway for every site.
+
+## Routes
+
+A route matches its path and everything below it on a segment boundary, for all methods. The longest match wins. A root route is an explicit fallback. Without it, unmatched requests return 404.
+
+Paths can hold letters, digits, `_`, `-`, `.` and `~`, such as `/wp-login.php`, `/api/v1.2` or `/.well-known`. A segment made of dots only is refused.
+
+```toml
+routes = [
+  { id = "login", path = "/wp-login.php" },
+  { id = "upload", path = "/wp-admin/async-upload.php", body_limit = "5MiB" },
+  { id = "chat", path = "/chat", websocket = true },
+  { id = "pages", path = "/" },
+]
+```
+
+## Origins that serve one page under several paths
+
+Routes, limits, path rules and browser checks compare paths exactly. If the origin also answers `/Login` or `/index.php/login` with its login page, a visitor can use that spelling to get around the controls on `/login`. Tell MirsOx how the origin reads paths. Both settings are off by default.
+
+| Your application | Setting |
+| --- | --- |
+| Express, ASP.NET Core, IIS, or files on Windows or macOS | `ignore_case = true` |
+| WordPress, Laravel, Symfony, Drupal, Magento and other PHP applications with a front controller | `aliases = { "/index.php" = "/" }` |
+| A PHP application in a subdirectory | `aliases = { "/shop/index.php" = "/shop" }` |
+| nginx, Django, Rails, Go and most other servers that care about letter case | None |
+
+To check, open `/Login` and `/index.php/login` on the origin. If you see the login page, add the setting inside the `[[sites]]` entry, before nested tables.
+
+```toml
+paths = { ignore_case = true, aliases = { "/index.php" = "/" } }
+```
+
+An alias means that everything below the first path is the same page as below the second. Up to eight aliases are possible. Write routes and rules for the plain path, such as `/login`. The origin still receives the path as the visitor sent it.
+
+With these settings, the gateway answers 400 if it cannot tell which page the origin would serve. That covers a path with an alias inside an alias, and, with `ignore_case`, paths that are not valid UTF-8, segments that end with a dot or a space, and the few letters that some servers fold to ASCII, such as `ſ`.
+
+MirsOx compares paths only. It cannot see a page chosen by a query parameter, such as `/index.php?route=login`. Give the front controller its own route and limit if the application works that way.
+
+## Body limits
+
+The gateway accepts request bodies up to 1 MiB. Set `body_limit` on a site or on single routes, from `1KiB` to `16MiB`. A route setting wins over the site setting. The same number limits what the rule engine inspects, so no body reaches an origin without inspection. A larger body receives 413.
+
+Raise the limit only on routes that need it. One worker process inspects a body at a time and holds it in memory. In a local test, 1 MiB of JSON or form text took 0.3 to 0.8 seconds of CPU time and files in a multipart form took 0.03 seconds per MiB. Other visitors of the same worker wait during that time. For larger files, let the browser send them directly to object storage.
+
+A JSON document or form with 1,000 or more values receives 400. Set `WAF_ARGUMENTS_LIMIT` in `.env` to change that number for all sites. More values take longer to inspect.
+
+CRS refuses a request with an `Expect` header, which curl and some client libraries add to large uploads. Turn it off in the client, such as with `curl -H "Expect:"`.
 
 ## Site profile
 

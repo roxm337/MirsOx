@@ -153,6 +153,7 @@ services:
       MODSEC_RULE_ENGINE: "On"
       MODSEC_AUDIT_ENGINE: "Off"
       MODSEC_AUDIT_LOG: /dev/null
+      # The deployment file sets the limits of each route.
       MODSEC_REQ_BODY_LIMIT: "1048576"
       MODSEC_REQ_BODY_NOFILES_LIMIT: "1048576"
       MODSEC_REQ_BODY_JSON_DEPTH_LIMIT: "32"

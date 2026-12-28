@@ -5,7 +5,7 @@ mod origin;
 mod preflight;
 use mirsox_agent::{
     ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
-    paths::Paths, publish, snapshot, validate,
+    limits::Size, paths::Paths, publish, snapshot, validate,
 };
 use origin::Origin;
 use regex::Regex;
@@ -42,6 +42,7 @@ struct Registration {
     path_parameters: bool,
     #[serde(default)]
     paths: Paths,
+    body_limit: Option<Size>,
 }
 
 struct Plan {
@@ -88,6 +89,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
             crs_bans: entry.crs_bans,
             geo,
             paths: entry.paths,
+            body_limit: entry.body_limit,
         };
         if site.crs_bans.as_ref().is_some_and(|b| !b.valid()) {
             return Err("Invalid CRS ban threshold or duration".into());
@@ -190,7 +192,7 @@ fn server(
     let mut records = Vec::new();
     let mut locations = String::new();
     for location in locations::locations(site) {
-        records.push(location.describe());
+        records.push(location.describe(site));
         let Some(route) = location.route else {
             locations.push_str(&format!(
                 "    location {} {{ return 404; }}\n",
@@ -206,9 +208,12 @@ fn server(
             scheme = if origin.tls { "https" } else { "http" },
             name = origin.tls_name(),
             ca = origin.bundle(),
+            body = site.body_limit(route).bytes(),
             id = site.id
         ));
     }
+    let largest = site.routes.iter().map(|r| site.body_limit(r).bytes()).max();
+    let patience = 1 + 2 * largest.unwrap_or_default().div_ceil(1 << 20);
     // Paths hold no quotes, dollar signs or backslashes.
     let paths = if site.paths.is_default() {
         String::new()
@@ -232,6 +237,7 @@ fn server(
             "if ($path_parameters) { return 400; }"
         },
         paths = paths,
+        patience = patience,
         locations = locations
     );
     (
@@ -423,6 +429,35 @@ shop={requests=1,seconds=10}
         assert!(site("{ignore_case=false}", routes).is_ok());
         assert!(site("{ignore_case=true}", routes).is_err());
         assert!(!compile(FIXTURE).unwrap().nginx.contains("X-Waf-Paths"));
+    }
+    #[test]
+    fn gateway_and_inspection_share_each_body_limit() {
+        let limits = |raw: &str| -> Vec<[u32; 3]> {
+            // The verification endpoint forwards no body.
+            let nginx = compile(raw).unwrap().nginx.replace("body_size 1k;", "");
+            let values = |before: &str, after: &str| -> Vec<u32> {
+                let found = nginx.split(before).skip(1);
+                found
+                    .map(|text| text.split_once(after).unwrap().0.parse().unwrap())
+                    .collect()
+            };
+            values("    client_max_body_size ", ";")
+                .into_iter()
+                .zip(values("SecRequestBodyLimit ", "'"))
+                .zip(values("SecRequestBodyNoFilesLimit ", "'"))
+                .map(|((a, b), c)| [a, b, c])
+                .collect()
+        };
+        let site = FIXTURE.replace("host=", "body_limit='2MiB'\nhost=");
+        assert_eq!(limits(FIXTURE), [[1048576; 3]; 2]);
+        assert_eq!(limits(&site), [[2097152; 3]; 2]);
+        let route = site.replace("path=\"/cart/\"", "path=\"/cart/\",body_limit='5MiB'");
+        assert_eq!(limits(&route), [[5242880; 3]; 2]);
+        for (raw, wait) in [(FIXTURE, "3s"), (&site, "5s"), (&route, "11s")] {
+            let nginx = compile(raw).unwrap().nginx;
+            assert!(nginx.contains(&format!("proxy_read_timeout {wait};")));
+        }
+        assert!(compile(&site.replace("2MiB", "17MiB")).is_err());
     }
     #[test]
     fn path_parameters_are_refused_unless_enabled() {

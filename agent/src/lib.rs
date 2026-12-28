@@ -1,5 +1,6 @@
 //! Shared deployment contract for the management service and collector.
 pub mod geo;
+pub mod limits;
 pub mod paths;
 pub mod resources;
 pub mod rules;
@@ -29,6 +30,13 @@ pub struct Site {
     pub geo: geo::Availability,
     #[serde(default, skip_serializing_if = "paths::Paths::is_default")]
     pub paths: paths::Paths,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<limits::Size>,
+}
+impl Site {
+    pub fn body_limit(&self, route: &Route) -> limits::Size {
+        route.body_limit.or(self.body_limit).unwrap_or_default()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +85,8 @@ pub struct Route {
     pub path: String,
     #[serde(default)]
     pub websocket: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<limits::Size>,
 }
 
 pub fn deployment() -> io::Result<Deployment> {
