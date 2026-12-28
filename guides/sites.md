@@ -84,9 +84,9 @@ routes = [
 
 ## Change routes on a live site
 
-You can change a route's path, or add, rename and remove routes, without losing policies or their history. Edit `demo/sites.toml` like this.
+You can change a route's path, or add, rename and remove routes, without losing policies or their history. Limits, browser protection and rules that name a route belong to its ID, not to its path. Edit `demo/sites.toml` like this.
 
-- **Add:** list the route and give it a limit under `[sites.initial.quotas]`. That limit is used when the route first appears.
+- **Add:** list the route and give it a limit under `[sites.initial.quotas]`. That limit is used when the route first appears. The route takes its paths from the one that had them, so rules and browser protection of that route no longer cover them. The check below names these. Publish a block rule with a path condition first if the paths must stay closed, then set up the new route in the console.
 - **Rename:** change the ID, change it under `[sites.initial.quotas]` too, and add `renamed_from`, such as `{ id = "signin", path = "/login", renamed_from = "login" }`. The limit, rules and browser protection move to the new ID. You can remove `renamed_from` later.
 - **Remove:** first publish a policy in the console without rules or browser protection for that route. Then delete the route and its limit. Its paths move to the next matching route.
 

@@ -1,6 +1,32 @@
 //! Carry a stored policy over to the current route IDs of its site.
-use crate::{Budget, Policy, Site};
-use std::collections::HashMap;
+use crate::{Budget, Policy, Route, Site};
+use std::collections::{HashMap, HashSet};
+
+/// The rules and protection that name a route.
+fn uses(policy: &Policy, id: &str) -> Vec<String> {
+    let rules = policy
+        .rules
+        .iter()
+        .filter(|r| r.route.as_deref() == Some(id));
+    let mut uses: Vec<_> = rules.map(|r| format!("rule {}", r.id)).collect();
+    if policy.defense.routes.iter().any(|route| route == id) {
+        uses.push("browser protection".into());
+    }
+    uses
+}
+
+fn prefix(route: &Route) -> &str {
+    route.path.trim_end_matches('/')
+}
+
+/// The route among `ids` that had the paths of an added route until now.
+fn former<'a>(site: &'a Site, added: &Route, ids: &HashSet<String>) -> Option<&'a Route> {
+    let covers = |route: &Route| site.paths.covers(prefix(route), prefix(added).as_bytes());
+    let routes = site.routes.iter();
+    routes
+        .filter(|route| ids.contains(&route.id) && covers(route))
+        .max_by_key(|route| prefix(route).len())
+}
 
 /// Rename, add and drop route limits so that the policy fits the site. `limits` supplies
 /// the limits of added routes. Returns what changed. A rule or browser check on a removed
@@ -30,11 +56,7 @@ pub fn adapt(
     let mut removed: Vec<_> = policy.quotas.keys().filter(|id| !known(id)).collect();
     removed.sort();
     for id in removed {
-        let rules = policy.rules.iter().filter(|r| r.route.as_ref() == Some(id));
-        let mut uses: Vec<_> = rules.map(|r| format!("rule {}", r.id)).collect();
-        if policy.defense.routes.contains(id) {
-            uses.push("browser protection".into());
-        }
+        let uses = uses(policy, id);
         if !uses.is_empty() {
             return Err(format!(
                 "Route {id} is gone but still used by {}. Publish a policy without that first, \
@@ -45,16 +67,24 @@ pub fn adapt(
         changes.push(format!("{id} removed"));
     }
     policy.quotas.retain(|id, _| known(id));
+    let kept: HashSet<_> = policy.quotas.keys().cloned().collect();
     for route in &site.routes {
         if !policy.quotas.contains_key(&route.id) {
             let limit = limits
                 .get(&route.id)
                 .ok_or_else(|| format!("Set a limit for the new route {}", route.id))?;
             policy.quotas.insert(route.id.clone(), *limit);
-            changes.push(format!(
+            let mut change = format!(
                 "{} added with {} requests per {} s",
                 route.id, limit.requests, limit.seconds
-            ));
+            );
+            if let Some(former) = former(site, route, &kept) {
+                let lost = uses(policy, &former.id).join(" and ");
+                if !lost.is_empty() {
+                    change += &format!(" without the {lost} of {}", former.id);
+                }
+            }
+            changes.push(change);
         }
     }
     Ok(changes)
@@ -106,6 +136,21 @@ mod tests {
                 "search added with 20 requests per 60 s"
             ]
         );
+    }
+
+    #[test]
+    fn an_added_route_names_the_controls_it_leaves() {
+        let added = |path: &str| {
+            let routes = json!([
+                {"id":"login","path":"/login"}, {"id":"old","path":"/"},
+                {"id":"signin","path":"/login/new/"}, {"id":"search","path":path}
+            ]);
+            change(routes).unwrap().1
+        };
+        let limit = "search added with 20 requests per 60 s";
+        let lost = " without the rule deny and browser protection of login";
+        assert_eq!(added("/login/new/sso")[1], format!("{limit}{lost}"));
+        assert_eq!(added("/loginx")[1], limit);
     }
 
     #[test]
