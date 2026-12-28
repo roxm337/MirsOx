@@ -28,7 +28,7 @@ impl Filters {
             _ => Err(INVALID),
         }
     }
-    fn cursor(&self) -> Api<i64> {
+    pub(super) fn cursor(&self) -> Api<i64> {
         let cursor = self.before.unwrap_or(i64::MAX);
         if cursor < 1 {
             return Err(INVALID);

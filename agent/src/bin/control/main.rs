@@ -256,6 +256,7 @@ fn routes(app: App) -> Router {
             "/v1/session",
             get(accounts::session).delete(accounts::logout),
         )
+        .route("/v1/access", get(accounts::activity))
         .route("/v1/sites", get(accounts::sites))
         .route("/v1/databases", get(dbip::status))
         .route("/v1/resources", get(resources::status))

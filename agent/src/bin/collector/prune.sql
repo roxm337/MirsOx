@@ -9,6 +9,8 @@ WITH old_deliveries AS (
     DELETE FROM investigations WHERE updated < now() - interval '90 days'
 ), old_audit AS (
     DELETE FROM audit WHERE at < now() - interval '90 days'
+), old_access AS (
+    DELETE FROM access_log WHERE at < now() - interval '90 days'
 ), boundaries AS (
     SELECT site,seq,at FROM unnest($1::text[]) AS s(site)
     CROSS JOIN LATERAL (

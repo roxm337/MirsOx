@@ -108,7 +108,15 @@
             Sign in <span aria-hidden="true">→</span>
           </button>
           <div id="loginError" role="alert"></div>
-          <details>
+          <details id="enrollHelp" hidden>
+            <summary>No account yet?</summary>
+            <p>
+              On the server, open the MirsOx project directory and run
+              <code>docker compose exec control control account enroll NAME</code>.
+              It creates the first owner and works only while no account exists.
+            </p>
+          </details>
+          <details id="tokenHelp">
             <summary>Where can I find my token?</summary>
             <p>
               From the MirsOx project directory, open
