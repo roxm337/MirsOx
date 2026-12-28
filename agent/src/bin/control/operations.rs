@@ -39,6 +39,7 @@ impl Filters {
 
 pub async fn overview(
     State(app): State<App>,
+    Extension(user): Extension<accounts::Identity>,
     Path(id): Path<String>,
     Query(f): Query<Filters>,
 ) -> Api {
@@ -99,6 +100,11 @@ pub async fn overview(
         result["reasons"] = reasons;
     }
     tx.commit().await?;
+    result["gaps"] = resources::gaps(&id, seconds).await;
+    // Warnings describe the whole deployment, like the resources page.
+    if user.all_sites(&app) {
+        result["warnings"] = json!(*app.0.warnings.borrow());
+    }
     Ok(Json(result))
 }
 

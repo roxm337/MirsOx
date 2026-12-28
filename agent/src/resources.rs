@@ -39,6 +39,15 @@ pub struct Enforcement {
     pub wait: Timing,
     pub execution: Timing,
     pub redis: Timing,
+    // The same calls for each store. Both run at once on most routes.
+    #[serde(default)]
+    pub cache: Timing,
+    #[serde(default)]
+    pub limits: Timing,
+    #[serde(default)]
+    pub cache_errors: u64,
+    #[serde(default)]
+    pub limits_errors: u64,
     pub full: u64,
     pub queue_timeouts: u64,
     pub timeouts: u64,

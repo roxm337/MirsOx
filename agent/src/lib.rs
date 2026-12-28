@@ -91,6 +91,11 @@ pub fn limits() -> redis::RedisResult<redis::Client> {
     store("limits", "agent", "limits")
 }
 
+/// Read-only statistics of the same server, for the control service.
+pub fn limits_metrics() -> redis::RedisResult<redis::Client> {
+    store("limits", "metrics", "metrics")
+}
+
 fn store(host: &str, user: &str, secret: &str) -> redis::RedisResult<redis::Client> {
     let password = fs::read_to_string(format!("/run/secrets/redis_{secret}"))?;
     let mut config =

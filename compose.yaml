@@ -109,7 +109,7 @@ services:
       WAF_DBIP_UPDATES: ${WAF_DBIP_UPDATES:-1}
       WAF_FEEDS: ${WAF_FEEDS:-1}
       WAF_DISABLED_FEEDS: "${WAF_DISABLED_FEEDS:-}"
-    secrets: [admin_token, viewer_token, db_control, redis_control, policy_signing]
+    secrets: [admin_token, viewer_token, db_control, redis_control, redis_metrics, policy_signing]
     networks: [management, storage, enforcement]
     ports: ["127.0.0.1:${WAF_ADMIN_PORT:-18090}:8000"]
 

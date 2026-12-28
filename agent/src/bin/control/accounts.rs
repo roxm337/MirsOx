@@ -224,7 +224,7 @@ impl Identity {
             Ok(Some(_))
         )
     }
-    fn all_sites(&self, app: &App) -> bool {
+    pub fn all_sites(&self, app: &App) -> bool {
         app.0.config.sites.iter().all(|s| self.allowed(&s.id))
     }
     fn allowed(&self, id: &str) -> bool {
