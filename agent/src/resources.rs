@@ -17,16 +17,28 @@ pub struct Sample {
     pub gateway: Option<Gateway>,
 }
 
+/// Upper bounds of the histogram, in microseconds. Slower observations only count in total.
+pub const BOUNDS: [u64; 12] = [
+    250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 300_000, 1_000_000, 5_000_000,
+];
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timing {
     pub count: u64,
     pub micros: u64,
+    /// Observations per bound, not cumulative.
+    #[serde(default)]
+    pub buckets: [u64; BOUNDS.len()],
 }
 
 impl Timing {
     pub fn add(&mut self, duration: std::time::Duration) {
+        let micros = duration.as_micros() as u64;
         self.count += 1;
-        self.micros = self.micros.saturating_add(duration.as_micros() as u64);
+        self.micros = self.micros.saturating_add(micros);
+        if let Some(i) = BOUNDS.iter().position(|bound| micros <= *bound) {
+            self.buckets[i] += 1;
+        }
     }
 }
 

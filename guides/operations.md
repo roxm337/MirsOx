@@ -117,6 +117,14 @@ Prometheus exposes `waf_checks_active`, `waf_checks_queued`, `waf_checks_limit`,
   / rate(waf_stage_duration_seconds_count{stage="redis"}[5m])
 ```
 
+Each stage is a histogram, so percentiles are available as well. This is the 95th percentile of the authorization round trip in seconds.
+
+```promql
+histogram_quantile(0.95, rate(waf_stage_duration_seconds_bucket{stage="authorization"}[5m]))
+```
+
+The buckets end at 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100 and 300 milliseconds, and 1 and 5 seconds. Gateway stages have millisecond resolution, so their first buckets are rough. CRS time cannot be measured on its own. It is part of other request time.
+
 The isolated diagnostics check in `demo/benchmark.py` verifies queue saturation, deadline handling, metrics and recovery without pausing the running sites.
 
 ## Backup and disaster recovery

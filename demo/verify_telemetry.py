@@ -85,6 +85,18 @@ def restart(service):
     )
 
 
+def workers():
+    children = raw("exec", "-T", "gateway", "cat", "/proc/1/task/1/children")
+    return set(children.split())
+
+
+def new_workers():
+    """Each nginx worker loses its first record after the collector restarts."""
+    old = workers()
+    raw("exec", "-T", "gateway", "nginx", "-s", "reload")
+    eventually(lambda: workers() and not old & workers())
+
+
 def metric(name):
     """The value of one metric line, labels included, or None if it is absent."""
     for line in fetch("metrics").splitlines():
@@ -251,6 +263,7 @@ def coverage():
     eventually(lambda: warned("collector"), 40)
     restart("collector")
     eventually(lambda: metric("waf_records_missing_total") == 12, 40)
+    new_workers()
     [gap] = resources()["collection"]["gaps"]
     assert gap["cause"] == "not_received" and gap["events"] == 12, gap
     assert 0 < gap["to"] - gap["from"] < 120, gap
@@ -297,6 +310,8 @@ def quota_store():
     assert curl("/login") == 200
     stages = 'waf_stage_duration_seconds_count{stage="redis_limits"}'
     eventually(lambda: metric(stages))
+    buckets = 'waf_stage_duration_seconds_bucket{stage="redis_limits",le="+Inf"}'
+    eventually(lambda: metric(buckets) == metric(stages))
     print("Quota store evictions and restarts are visible on their own", flush=True)
 
 
@@ -328,8 +343,7 @@ def database_outage():
     restart("collector")
     eventually(lambda: (resources()["buffer"] or {}).get("files") == 4096)
     eventually(lambda: warned("buffer"), 40)
-    # Replace the workers. Each loses its first record after the collector restarts.
-    raw("exec", "-T", "gateway", "nginx", "-s", "reload")
+    new_workers()
     eventually(lambda: curl("/too-much") == 200 and resources()["buffer"]["dropped"])
     gap = resources()["collection"]["gaps"][-1]
     assert (gap["cause"], gap["sites"]) == ("buffer_full", ["shop"]), gap

@@ -251,6 +251,20 @@ pub async fn status(State(app): State<App>) -> Response {
 }
 
 fn timing(out: &mut String, stage: &str, t: &mirsox_agent::resources::Timing) {
+    let mut total = 0;
+    for (bound, count) in mirsox_agent::resources::BOUNDS.iter().zip(t.buckets) {
+        total += count;
+        let _ = writeln!(
+            out,
+            "waf_stage_duration_seconds_bucket{{stage=\"{stage}\",le=\"{}\"}} {total}",
+            *bound as f64 / 1e6
+        );
+    }
+    let _ = writeln!(
+        out,
+        "waf_stage_duration_seconds_bucket{{stage=\"{stage}\",le=\"+Inf\"}} {}",
+        t.count
+    );
     let _ = writeln!(
         out,
         "waf_stage_duration_seconds_sum{{stage=\"{stage}\"}} {}\nwaf_stage_duration_seconds_count{{stage=\"{stage}\"}} {}",
@@ -447,6 +461,34 @@ mod tests {
         assert!(fresh(sample.clone(), 109).is_some());
         assert!(fresh(sample.clone(), 110).is_none());
         assert!(fresh(sample, 99).is_none());
+    }
+
+    #[test]
+    fn stage_times_form_a_histogram() {
+        let mut t = mirsox_agent::resources::Timing::default();
+        for micros in [100, 250, 251, 9_000, 6_000_000] {
+            t.add(Duration::from_micros(micros));
+        }
+        let mut out = String::new();
+        timing(&mut out, "wait", &t);
+        for (bound, count) in [
+            ("0.00025", 2),
+            ("0.0005", 3),
+            ("0.005", 3),
+            ("0.01", 4),
+            ("5", 4),
+            ("+Inf", 5),
+        ] {
+            let line = format!(
+                "waf_stage_duration_seconds_bucket{{stage=\"wait\",le=\"{bound}\"}} {count}\n"
+            );
+            assert!(out.contains(&line), "{line}{out}");
+        }
+        assert!(out.contains("waf_stage_duration_seconds_count{stage=\"wait\"} 5\n"));
+        // Heartbeats from earlier versions have totals only.
+        let old = r#"{"count":2,"micros":30}"#;
+        let old: mirsox_agent::resources::Timing = serde_json::from_str(old).unwrap();
+        assert_eq!((old.count, old.buckets.iter().sum::<u64>()), (2, 0));
     }
 
     #[test]
