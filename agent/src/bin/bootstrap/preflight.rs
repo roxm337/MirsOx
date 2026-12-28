@@ -14,6 +14,28 @@ fn openssl(args: &[&str]) -> Result<Vec<u8>, ServiceError> {
     Ok(output.stdout)
 }
 
+fn authority(file: &str) -> Result<String, ServiceError> {
+    let text = fs::read_to_string(file).map_err(|_| format!("Cannot read CA file {file}"))?;
+    if text.contains("PRIVATE KEY") {
+        return Err(format!("Remove the private key from CA file {file}").into());
+    }
+    let info = openssl(&[
+        "x509",
+        "-in",
+        file,
+        "-noout",
+        "-enddate",
+        "-checkend",
+        "86400",
+    ])
+    .map_err(|_| format!("CA file {file} has no certificate that is valid for a day"))?;
+    let expiry = String::from_utf8_lossy(&info);
+    Ok(format!(
+        "{file} {}",
+        expiry.lines().next().unwrap_or_default()
+    ))
+}
+
 pub fn candidate(raw: &str) -> Result<super::Plan, ServiceError> {
     let geo = mirsox_agent::geo::Availability {
         country: Path::new("geoip/country.mmdb").is_file(),
@@ -41,6 +63,16 @@ pub fn check(file: &str, directory: &str) -> Result<(), ServiceError> {
             if origin.tls { "HTTPS" } else { "HTTP" },
             site.routes.len()
         );
+        if origin.tls {
+            println!(
+                "  origin certificate name {}   {}",
+                origin.tls_name(),
+                match &origin.ca {
+                    Some(file) => authority(&format!("{directory}/{file}"))?,
+                    None => "public CA bundle".into(),
+                }
+            );
+        }
         // Trust this leaf only for checking the name and validity dates.
         openssl(&[
             "verify",

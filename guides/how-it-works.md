@@ -24,7 +24,7 @@ Each worker keeps up to 32 idle origin connections per site for up to four secon
 
 Requests with an encoded separator, dot segment, repeated slash, `#` or `;` in the path receive 400, because the gateway, rule engine and origin could read them differently. Add `path_parameters = true` to a `[[sites]]` entry only if the application needs `;` in paths. On servers that ignore the text after `;`, path rules and route limits can then be sidestepped.
 
-The gateway removes common client-address and identity headers, such as `X-Client-IP` and `Remote-User`, before forwarding. HTTPS origins use the configured service name for SNI and certificate verification.
+The gateway removes common client-address and identity headers, such as `X-Client-IP` and `Remote-User`, before forwarding. HTTPS origins must present a valid certificate for their [configured name](sites.md#origins).
 
 [nginx subrequest semantics](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) require the agent to use 403 internally for controlled denials. The gateway maps quota refusals to 429 with a retry delay and dependency failures to 503. An agent allow cannot override a CRS block.
 

@@ -1,10 +1,12 @@
 //! One-shot startup. Only the volume ownership step needs root.
 mod inventory;
+mod origin;
 mod preflight;
 use mirsox_agent::{
     ClientHeader, ClientIp, Deployment, Policy, Route, ServiceError, Site, atomic_write, database,
     publish, snapshot, validate,
 };
+use origin::Origin;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,18 +23,6 @@ use std::{
 struct Config {
     origins: HashMap<String, Origin>,
     sites: Vec<Registration>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Origin {
-    service: String,
-    port: u16,
-    #[serde(default = "secure")]
-    tls: bool,
-}
-fn secure() -> bool {
-    true
 }
 
 #[derive(Deserialize)]
@@ -70,9 +60,12 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         return Err("Expected 1 to 100 sites".into());
     }
     for (key, origin) in &config.origins {
-        if !id.is_match(key) || !id.is_match(&origin.service) || origin.port == 0 {
-            return Err("Invalid origin".into());
+        if !id.is_match(key) {
+            return Err("Invalid origin ID".into());
         }
+        origin
+            .validate()
+            .map_err(|error| format!("Origin {key}: {error}"))?;
     }
     let generation = format!("{:x}", Sha256::digest(raw.as_bytes()));
     let mut nginx = format!(include_str!("health.conf"), generation = generation);
@@ -203,7 +196,8 @@ fn server(
                 route = route.id,
                 upgrade = if route.websocket { "$ws" } else { "\"\"" },
                 scheme = if origin.tls { "https" } else { "http" },
-                service = origin.service,
+                name = origin.tls_name(),
+                ca = origin.bundle(),
                 id = site.id
             ));
         };
@@ -220,8 +214,7 @@ fn server(
     }
     let config = format!(
         include_str!("site.conf"),
-        service = origin.service,
-        port = origin.port,
+        server = origin.server(),
         host = site.host,
         host_pattern = site.host.replace('.', "[.]"),
         id = site.id,
@@ -365,10 +358,12 @@ shop={requests=1,seconds=10}
         assert!(plan.nginx.contains("location ^~ /cart/ {"));
         assert!(plan.nginx.contains("location / { return 404; }"));
         assert!(plan.nginx.contains("upstream waf_origin_shop {"));
-        assert!(plan.nginx.contains("server origin:8443;"));
+        assert!(plan.nginx.contains("server origin:8443 resolve;"));
         assert!(plan.nginx.contains("keepalive 32;"));
         assert!(plan.nginx.contains("proxy_ssl_name origin;"));
         assert!(plan.nginx.contains("proxy_pass https://waf_origin_shop;"));
+        let bundle = "proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;";
+        assert_eq!(plan.nginx.matches(bundle).count(), 2);
         assert_eq!(plan.initial[0]["filters"]["malicious"], "observe");
     }
     #[test]

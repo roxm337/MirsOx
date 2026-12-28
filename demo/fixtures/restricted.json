@@ -100,13 +100,16 @@
         }
       ],
       "origin": {
+        "ca": "system",
         "port": 8443,
+        "resolve": true,
         "service": "origin",
-        "tls": true
+        "tls": true,
+        "tls_name": "origin"
       },
       "path_parameters": false,
       "site": "shop"
     }
   ],
-  "sites_conf_sha256": "43462834bff603da6a3efb4a087b294f3b930cbbc2dc15ef52c44c136f6cd836"
+  "sites_conf_sha256": "da26d3d2be6317171226eaac5b810aa5afe80704cb7feab1a4ffcc010b3ac7b0"
 }

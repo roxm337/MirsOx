@@ -16,11 +16,52 @@ cargo run --locked --manifest-path agent/Cargo.toml --bin bootstrap -- check dem
 
 It lists domain, origin, transport, route count, certificate expiry and configuration generation. It validates the site contract and initial policies, checks hostnames and public key matches, and requires at least one day of certificate life. The check treats the leaf certificate as locally trusted. Verify the public trust chain, origin connectivity and existing stored policies separately.
 
-Use [demo/sites.toml](../demo/sites.toml) as the deployment contract. Add a private origin service reachable only by the gateway, a separate internal network and an approved origin ID. Add the site with stable IDs, a unique lowercase hostname, one quota per route and matching `.runtime/certs/<id>.crt` and `.key`. Only the operator can edit these bindings. The example uses HTTP on isolated demo networks. For upstream HTTPS, set `tls = true` and provide a trusted certificate valid for the configured service name. Supply the relevant CA bundle to nginx if required. Keep direct public access to origins disabled.
+Use [demo/sites.toml](../demo/sites.toml) as the deployment contract. Add an approved [origin](#origins). Then add the site with stable IDs, a unique lowercase hostname, one quota per route and matching `.runtime/certs/<id>.crt` and `.key`. Only the operator can edit these bindings.
 
 Routes match the path and its children on a segment boundary across all methods. The longest match wins. A root route is an explicit fallback. Without it, unmatched requests return 404. All sites share the same CRS settings and 1 MiB body limit in this build. Recreate the stack after changing origins, certificates or routes. The bootstrap job seeds only new sites. Existing site policies come from PostgreSQL. Changing the route ID set of an existing site needs a policy migration. Never recycle a site ID for a different customer.
 
 Review the [ingress inventory](ingress.md) before rollout and compare it with the rendered files after startup. Keep deployment-specific inventories private.
+
+## Origins
+
+An origin is the server that runs the application. It can be a container on a private network of the gateway or a server on another host. Keep direct public access to it disabled.
+
+```toml
+[origins.shop]                      # A container. The demo uses plain HTTP on isolated networks.
+service = "shop-app"
+port = 8000
+tls = false
+
+[origins.blog]                      # A server with a certificate from a public authority.
+address = "blog.internal.example.com"
+port = 443
+
+[origins.wiki]                      # A server with a certificate from your own authority.
+address = "10.0.0.5"
+port = 8443
+tls_name = "wiki.example.com"
+ca = "wiki-ca.pem"
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `service` or `address` | A Compose service name, a lowercase DNS name or an IPv4 or IPv6 address. Both spellings of the setting mean the same. |
+| `port` | 1 to 65535 |
+| `tls` | HTTPS to the origin, on by default. Use plain HTTP only on a private network of one host. |
+| `tls_name` | The name the certificate must carry, also sent as SNI. It defaults to the service or DNS name. An origin with an IP address needs it. |
+| `ca` | A `.pem` file in `.runtime/certs` with the authorities to trust for this origin. It replaces the public CA bundle. Include the root. Never put a private key in it. |
+| `resolve` | On by default. The gateway asks DNS again every few seconds, so a redeployed container or a changed DNS record needs no restart. |
+
+The gateway refuses loopback, link-local, multicast and unspecified addresses, including cloud metadata addresses. It cannot check where a DNS name leads, so use names whose records you control.
+
+The gateway checks the certificate of every HTTPS origin and answers 502 if the check fails, without sending the request. To see the reason, make the same connection from the gateway container.
+
+```sh
+docker compose exec gateway curl -sv -o /dev/null --cacert /certs/wiki-ca.pem \
+  --connect-to wiki.example.com:8443:10.0.0.5:8443 https://wiki.example.com:8443/
+```
+
+A name that you added with `extra_hosts` is not in DNS. Use the address itself instead, or set `resolve = false` to look the name up once at start. With `resolve = false`, an unknown name stops the gateway for every site.
 
 ## Site profile
 

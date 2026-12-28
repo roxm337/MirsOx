@@ -18,7 +18,8 @@ proxy_next_upstream error;
 proxy_http_version 1.1;
 proxy_ssl_server_name on;
 proxy_ssl_verify on;
-proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+# Room for a private root with two intermediate authorities.
+proxy_ssl_verify_depth 3;
 proxy_connect_timeout 3s;
 proxy_read_timeout 75s;
 proxy_send_timeout 20s;
