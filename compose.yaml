@@ -106,6 +106,7 @@ services:
       cache: {condition: service_healthy}
     environment:
       WAF_SHARED_TOKENS: "${WAF_SHARED_TOKENS:-1}"
+      WAF_CONSOLE_HOSTS: "${WAF_CONSOLE_HOSTS:-}"
       WAF_REPORT_WEBHOOK: "${WAF_REPORT_WEBHOOK:-}"
       WAF_ALERT_WEBHOOK: "${WAF_ALERT_WEBHOOK:-}"
       WAF_DBIP_UPDATES: ${WAF_DBIP_UPDATES:-1}

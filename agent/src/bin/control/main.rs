@@ -38,6 +38,7 @@ struct Services {
     pool: Pool,
     enforcement: Pool,
     sessions: Pool,
+    hosts: Vec<String>,
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
     shared: Option<accounts::Shared>,
@@ -121,6 +122,33 @@ impl App {
         Ok(Json(Value::Array(rows.iter().map(|r| r.get(0)).collect())))
     }
 }
+// Browsers send the name in the address bar as Host. Refusing every other name stops a
+// hostile page from pointing its own domain at this listener (DNS rebinding).
+fn console_hosts(extra: &str) -> Result<Vec<String>, &'static str> {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let mut hosts = vec!["127.0.0.1".to_owned(), "localhost".to_owned()];
+    for name in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if name.len() > 253 || !name.split('.').all(label) {
+            return Err(
+                "WAF_CONSOLE_HOSTS takes lowercase hostnames separated by commas, without a scheme, port or wildcard",
+            );
+        }
+        hosts.push(name.to_owned());
+    }
+    Ok(hosts)
+}
+fn allowed_host(hosts: &[String], header: &str) -> bool {
+    let (name, port) = header
+        .split_once(':')
+        .map_or((header, None), |(h, p)| (h, Some(p)));
+    hosts.iter().any(|h| h == name) && port.is_none_or(|p| p.parse::<u16>().is_ok())
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -134,11 +162,7 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let (name, port) = host
-        .split_once(':')
-        .map_or((host, None), |(h, p)| (h, Some(p)));
-    if !matches!(name, "127.0.0.1" | "localhost") || port.is_some_and(|s| s.parse::<u16>().is_err())
-    {
+    if !allowed_host(&app.0.hosts, host) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let mut slot = None;
@@ -279,6 +303,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .then(accounts::Shared::load)
         .transpose()?;
     accounts::check_metrics_token(shared.as_ref())?;
+    let hosts = console_hosts(&std::env::var("WAF_CONSOLE_HOSTS").unwrap_or_default())?;
     let config = deployment()?;
     let connect = |config, size| {
         Pool::builder(Manager::new(config, NoTls))
@@ -315,6 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         enforcement,
         sessions,
+        hosts,
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
         shared,
@@ -337,4 +363,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
     axum::serve(listener, routes(app)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn console_accepts_only_listed_hosts() {
+        let hosts = console_hosts("").unwrap();
+        for ok in ["localhost", "127.0.0.1:18090"] {
+            assert!(allowed_host(&hosts, ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "waf.example.internal",
+            "localhost.evil.test",
+            "[::1]:18090",
+            "localhost:x",
+        ] {
+            assert!(!allowed_host(&hosts, bad), "{bad}");
+        }
+        let hosts = console_hosts(" waf.example.internal, control,").unwrap();
+        for ok in [
+            "localhost:8000",
+            "waf.example.internal",
+            "waf.example.internal:8443",
+            "control:8000",
+        ] {
+            assert!(allowed_host(&hosts, ok), "{ok}");
+        }
+        for bad in [
+            "a.waf.example.internal",
+            "example.internal",
+            "waf.example.internal.",
+        ] {
+            assert!(!allowed_host(&hosts, bad), "{bad}");
+        }
+        for bad in [
+            "*",
+            "*.example.internal",
+            "https://waf.test",
+            "waf.test:8443",
+            "WAF.test",
+            "a..b",
+            "-a.test",
+            "a b",
+        ] {
+            assert!(console_hosts(bad).is_err(), "{bad}");
+        }
+    }
 }
