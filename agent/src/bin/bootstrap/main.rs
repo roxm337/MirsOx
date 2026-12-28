@@ -197,7 +197,7 @@ fn server(
             records.push(serde_json::json!({
                 "match":pattern, "class":class, "route":route.id,
                 "owner":"gateway", "action":"forward", "websocket_handshake":route.websocket,
-                "checks":["burst","connections","crs","agent"]
+                "checks":inventory::FORWARD
             }));
             locations.push_str(&format!(
                 include_str!("route.conf"),

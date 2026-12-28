@@ -34,7 +34,8 @@
       "checks": [
         "post",
         "burst",
-        "1k_limit"
+        "1k_limit",
+        "crs"
       ],
       "class": "verification",
       "match": "= /_waf_verify",
