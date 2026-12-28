@@ -1,5 +1,6 @@
 //! Shared deployment contract for the management service and collector.
 pub mod geo;
+pub mod paths;
 pub mod resources;
 pub mod rules;
 pub mod signed_policy;

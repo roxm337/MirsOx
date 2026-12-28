@@ -37,8 +37,6 @@ pub struct Rule {
 }
 
 static IDS: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z][a-z0-9-]{0,31}$").unwrap());
-static PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+$").unwrap());
 static SOURCES: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("../sources.json")).unwrap());
 
@@ -73,7 +71,7 @@ pub fn validate(rules: &[Rule], site: &Site) -> Result<(), &'static str> {
         if rule
             .path
             .as_ref()
-            .is_some_and(|p| p.len() > 200 || !PATH.is_match(p))
+            .is_some_and(|p| p.ends_with('/') || !crate::paths::valid(p))
         {
             return Err("Use a path like /admin without a query or trailing slash");
         }
@@ -162,4 +160,25 @@ pub fn validate(rules: &[Rule], site: &Site) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_paths_can_name_files() {
+        let site: Site =
+            serde_json::from_str(r#"{"id":"shop","host":"shop.test","routes":[]}"#).unwrap();
+        let check = |path: &str| {
+            let rule = serde_json::json!({"id":"a","action":"block","path":path});
+            validate(&[serde_json::from_value(rule).unwrap()], &site)
+        };
+        for path in ["/admin", "/xmlrpc.php", "/.git", "/api/v1.2"] {
+            assert!(check(path).is_ok(), "{path}");
+        }
+        for path in ["/", "/admin/", "/../x", "/a/./b", "/a;b", "/a\"b"] {
+            assert!(check(path).is_err(), "{path}");
+        }
+    }
 }

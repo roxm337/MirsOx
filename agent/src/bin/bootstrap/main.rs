@@ -66,7 +66,6 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
     let config: Config = toml::from_str(raw)?;
     let id = Regex::new(r"^[a-z][a-z0-9-]{0,31}$")?;
     let host = Regex::new(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")?;
-    let path = Regex::new(r"^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*$")?;
     if !(1..=100).contains(&config.sites.len()) {
         return Err("Expected 1 to 100 sites".into());
     }
@@ -111,8 +110,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         for route in &site.routes {
             if !id.is_match(&route.id)
                 || !routes.insert(&route.id)
-                || route.path.len() > 200
-                || !path.is_match(&route.path)
+                || !mirsox_agent::paths::valid(&route.path)
                 || matches!(
                     route.path.trim_end_matches('/'),
                     "/_waf_check" | "/_waf_verify"
@@ -372,6 +370,17 @@ shop={requests=1,seconds=10}
         assert!(plan.nginx.contains("proxy_ssl_name origin;"));
         assert!(plan.nginx.contains("proxy_pass https://waf_origin_shop;"));
         assert_eq!(plan.initial[0]["filters"]["malicious"], "observe");
+    }
+    #[test]
+    fn routes_can_name_files_and_versions() {
+        let plan = compile(&FIXTURE.replace("/cart/", "/wp-login.php")).unwrap();
+        assert!(plan.nginx.contains("location = /wp-login.php {"));
+        for path in ["/api/v1.2", "/.well-known", "/~user"] {
+            assert!(compile(&FIXTURE.replace("/cart/", path)).is_ok(), "{path}");
+        }
+        for path in ["/../cart", "/./cart", "/cart/..", "/cart.{", "/cart%2e"] {
+            assert!(compile(&FIXTURE.replace("/cart/", path)).is_err(), "{path}");
+        }
     }
     #[test]
     fn path_parameters_are_refused_unless_enabled() {
