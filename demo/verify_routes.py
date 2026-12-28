@@ -330,6 +330,22 @@ class Stack:
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.loads(response.read() or b"null")
 
+    def recorded(self, name, query, expected):
+        """Wait for a traffic record, and show the latest ones if it never arrives."""
+        events = []
+
+        def arrived():
+            events[:] = self.api(f"{name}/events?{query}")["events"]
+            return any(expected.items() <= event.items() for event in events)
+
+        try:
+            eventually(arrived)
+        except TimeoutError:
+            fields = ("status", "action", "reason", "route")
+            latest = [[event[key] for key in fields] for event in events]
+            raise AssertionError(f"No {expected} in {latest}") from None
+        return events
+
     def seen(self, name):
         logs = compose("logs", "--no-log-prefix", "fixture").splitlines()
         return [line for line in logs if line.startswith(f"SEEN {name}.test ")]
@@ -392,12 +408,8 @@ def matching(stack):
     arabic = "/%D9%85%D8%B1%D8%AD%D8%A8%D8%A7"
     for path in ("/Index.php/News", arabic):
         assert json.loads(stack.visit("windows", path)[1], strict=False)["path"] == path
-    eventually(
-        lambda: any(
-            (e["status"], e["action"], e["route"]) == (400, "rejected", "pages")
-            for e in stack.api("windows/events")["events"]
-        )
-    )
+    unmatched = {"status": 400, "action": "rejected", "route": "pages"}
+    stack.recorded("windows", "limit=100", unmatched)
     print("File names, letter case and front controllers passed", flush=True)
 
 
@@ -451,8 +463,11 @@ def hardening(stack):
 
     assert "[warn]" not in gateway("nginx -t 2>&1")
     settings = gateway("nginx -T 2>/dev/null; cat /etc/modsecurity.d/modsecurity.conf")
-    for line in ("worker_connections 4096;", "SecArgumentsLimit 1000"):
+    for line in ("worker_connections 5000;", "SecArgumentsLimit 1200"):
         assert line in settings, line
+    for count, status in ((1100, 200), (1200, 400)):
+        values = json.dumps(list(range(count)))
+        assert stack.visit("shop", body=values)[0] == status, count
     assert int(gateway("ulimit -n")) >= 8192
 
     def curl(service, target, *options):
@@ -528,8 +543,7 @@ user-agent = Mozilla/5.0
     unknown = exchange(value="1.2.3")
     attack = exchange("?q=%3Cscript%3Ealert(1)%3C/script%3E")
     assert unknown == attack and attack[0] == 403, (unknown, attack)
-    eventually(lambda: stack.api("windows/events?reason=inspection")["events"])
-    recorded = stack.api("windows/events?reason=inspection")["events"]
+    recorded = stack.recorded("windows", "reason=inspection", {"status": 403})
     assert len(recorded) == 1 and recorded[0]["crs"]["blocking_rule"] == 949110
     assert recorded[0]["crs_strikes"] == 1 and recorded[0]["method"] == "POST"
     peer = recorded[0]["address"]
@@ -632,11 +646,15 @@ def run(folder):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
+    ENV.update(WAF_ARGUMENTS_LIMIT="1200", WAF_WORKER_CONNECTIONS="5000")
     with tempfile.TemporaryDirectory() as directory:
         try:
             run(Path(directory))
         except subprocess.CalledProcessError as error:
             print(error.output)
+            raise
+        except Exception:
+            print(compose("logs", "--tail", "20", "agent", "control", "collector"))
             raise
         finally:
             # Without the profile, Compose would leave the spare container behind.
