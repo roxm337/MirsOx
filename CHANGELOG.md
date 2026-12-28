@@ -7,6 +7,7 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 ### Changed
 
 - New MirsOx logo in the console and README, with source files in `brand/`.
+- Services now restart after a crash or a host reboot.
 - Upload parsing is stricter. Clients that send an unquoted `=` in the multipart boundary, such as some older Java libraries, now get a 400.
 
 ### Security

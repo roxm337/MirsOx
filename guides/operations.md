@@ -11,6 +11,8 @@ docker compose build agent
 docker compose up -d --no-build --force-recreate --wait
 ```
 
+Services restart after a crash. They also come back after a reboot if Docker starts with the host. A service you stop with `docker compose stop` stays stopped.
+
 ## Demo certificates and secrets
 
 `./demo/init.sh` creates the secrets and two self-signed certificates in `.runtime/`. The certificates last 30 days. Run the script again to renew them, then recreate the gateway. It keeps existing secrets. Never commit `.runtime/`.
