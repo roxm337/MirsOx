@@ -11,9 +11,38 @@ import time
 import urllib.request
 from pathlib import Path
 
-from verify import COMPOSE_FILES, ROOT, compose, eventually
+from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, compose, eventually
 
 IMAGE = "owasp/modsecurity-crs:4.25-nginx-202612220412-lts"
+# A sample of the headers with which sign-in proxies assert an identity.
+SPOOFED = [
+    "X-Forwarded-User",
+    "X-Forwarded-Email",
+    "X-Forwarded-Groups",
+    "X-Forwarded-Client-Cert",
+    "X-Forwarded-Preferred-Username",
+    "X-Forwarded-Access-Token",
+    "X-Auth-Request-User",
+    "X-Auth-Request-Email",
+    "X-WEBAUTH-USER",
+    "X-WEBAUTH-ROLE",
+    "Remote-User",
+    "Remote-Email",
+    "Remote-Groups",
+    "Remote-Name",
+    "X-Remote-Group",
+    "X-authentik-username",
+    "X-Consumer-Username",
+    "X-Goog-Authenticated-User-Email",
+    "Cf-Access-Authenticated-User-Email",
+    "X-MS-CLIENT-PRINCIPAL-NAME",
+    "Tailscale-User-Login",
+    "X-SSL-Client-S-DN",
+    "CF-Connecting-IPv6",
+    "Fly-Client-IP",
+    "Proxy-Client-IP",
+    "X-Waf-Paths",
+]
 # One nginx stands in for every origin and reports what it received.
 ORIGIN = """
 worker_processes 1;
@@ -31,11 +60,15 @@ http {
         ssl_certificate /certs/origin.crt;
         ssl_certificate_key /certs/origin.key;
         location / {
-            return 200 '{"address":"$server_addr","sni":"$ssl_server_name","path":"$request_uri"}';
+            return 200 '{"address":"$server_addr","sni":"$ssl_server_name","path":"$request_uri",
+                "leaked":"SPOOFED","custom":"$http_x_custom","client":"$http_x_real_ip"}';
         }
     }
 }
-"""
+""".replace(
+    "SPOOFED",
+    "".join("$http_" + name.lower().replace("-", "_") for name in SPOOFED),
+)
 ORIGINS = """
 [origins.plain]
 service = "fixture"
@@ -157,6 +190,11 @@ routes = ["members"]
 attack_until = {int(time.time()) + 3600}
 """,
     ),
+    "proxied": site(
+        "proxied",
+        settings='client_ip = {header="X-Forwarded-For", '
+        'trusted_proxies=["127.0.0.1/32"]}',
+    ),
 }
 
 
@@ -174,7 +212,7 @@ class Stack:
             "image": IMAGE,
             "entrypoint": ["nginx", "-g", "daemon off;", "-c", "/fixture/origin.conf"],
             "volumes": shared,
-            "networks": {"catalog": {"aliases": ["app.origin.test"]}},
+            "networks": {"catalog": {"aliases": ["app.origin.test"]}, "edge": {}},
         }
         override = folder / "routes.json"
         override.write_text(
@@ -191,7 +229,8 @@ class Stack:
                             "networks": ["catalog"],
                             "profiles": ["spare"],
                         },
-                    }
+                    },
+                    "networks": {"edge": {"enable_ipv6": True}},
                 }
             )
         )
@@ -237,12 +276,12 @@ class Stack:
         self.admin = int(compose("port", "control", "8000").split(":")[-1])
         self.trust = ssl.create_default_context(cafile=str(self.certs / "root.crt"))
 
-    def address(self, service="fixture"):
+    def address(self, service="fixture", network="catalog", field="IPAddress"):
         found = subprocess.check_output(
             ["docker", "inspect", compose("ps", "-q", service)], text=True
         )
         networks = json.loads(found)[0]["NetworkSettings"]["Networks"]
-        return next(iter(networks.values()))["IPAddress"]
+        return networks[f"{PROJECT}_{network}"][field]
 
     def visit(self, name, path="/", body=None, method=None, headers=None, timeout=10):
         host = name + ".test"
@@ -282,7 +321,7 @@ def origins(stack):
     first = stack.address()
     for name in ("address", "name"):
         eventually(lambda name=name: stack.visit(name)[0] == 200)
-        reply = json.loads(stack.visit(name)[1])
+        reply = json.loads(stack.visit(name)[1], strict=False)
         assert reply["sni"] == "app.origin.test" and reply["address"] == first, reply
     for name in REFUSED:
         assert stack.visit(name, body="{}")[0] == 502, name
@@ -325,7 +364,7 @@ def matching(stack):
     # The origin still receives the path as the visitor sent it.
     arabic = "/%D9%85%D8%B1%D8%AD%D8%A8%D8%A7"
     for path in ("/Index.php/News", arabic):
-        assert json.loads(stack.visit("windows", path)[1])["path"] == path
+        assert json.loads(stack.visit("windows", path)[1], strict=False)["path"] == path
     eventually(
         lambda: any(
             (e["status"], e["action"], e["route"]) == (400, "rejected", "pages")
@@ -371,6 +410,106 @@ def bodies(stack):
     kind = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     assert stack.visit("shop", "/upload", upload, headers=kind)[0] == 200
     print("Body limits match inspection on every route", flush=True)
+
+
+def hardening(stack):
+    spoofed = {name: "admin" for name in SPOOFED}
+    reply = json.loads(
+        stack.visit("shop", headers={**spoofed, "X-Custom": "kept"})[1], strict=False
+    )
+    assert (reply["leaked"], reply["custom"]) == ("", "kept"), reply
+
+    def gateway(script):
+        return compose("exec", "-T", "gateway", "sh", "-c", script)
+
+    assert "[warn]" not in gateway("nginx -t 2>&1")
+    settings = gateway("nginx -T 2>/dev/null; cat /etc/modsecurity.d/modsecurity.conf")
+    for line in ("worker_connections 4096;", "SecArgumentsLimit 1000"):
+        assert line in settings, line
+    assert int(gateway("ulimit -n")) >= 8192
+
+    def curl(service, target, *options):
+        return compose(
+            *["exec", "-T", service, "curl", "-sk", "-A", "Mozilla/5.0", *options],
+            *["--resolve", f"shop.test:8443:{target}", "https://shop.test:8443/"],
+        )
+
+    for target in ("127.0.0.1", "[::1]"):
+        shown = curl("gateway", target, "-o", "/dev/null", "-w", "%{http_version}")
+        assert shown == "2", shown
+    # A visitor from another container, over IPv6 without a proxy in between.
+    listener = stack.address("gateway", "edge", "GlobalIPv6Address")
+    visitor = stack.address("fixture", "edge", "GlobalIPv6Address")
+    assert (
+        json.loads(curl("fixture", f"[{listener}]"), strict=False)["client"] == visitor
+    )
+    print("Identity headers, HTTP/2, IPv6 and explicit capacity passed", flush=True)
+
+    # The burst limit counts an IPv6 /64 as one client, like quotas and bans.
+    def burst(addresses):
+        requests = "next\n".join(
+            f"""url = https://proxied.test:8443/
+resolve = proxied.test:8443:127.0.0.1
+header = "X-Forwarded-For: {address}"
+output = /dev/null
+write-out = "%{{http_code}}\\n"
+insecure
+user-agent = Mozilla/5.0
+"""
+            for address in addresses
+        )
+        codes = subprocess.run(
+            ["docker", "compose", *COMPOSE_FILES, "-p", PROJECT, "exec", "-T"]
+            + [
+                "gateway",
+                "curl",
+                "-s",
+                "--parallel",
+                "--parallel-max",
+                "60",
+                "-K",
+                "-",
+            ],
+            cwd=ROOT,
+            env=ENV,
+            input=requests,
+            text=True,
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout.split()
+        assert len(codes) == 240 and set(codes) <= {"200", "429"}, codes
+        return codes.count("429")
+
+    assert burst(f"2001:db8:5:6::{i:x}" for i in range(1, 241)) > 20
+    assert burst(f"2001:db8:6:{i:x}::1" for i in range(1, 241)) == 0
+    assert burst(f"::ffff:192.0.2.{i}" for i in range(1, 241)) == 0
+    print("One burst limit per IPv6 network passed", flush=True)
+
+    # The verification endpoint. A ban applies, and only refusals by CRS are recorded.
+    page = stack.visit("windows", "/members", headers={"Accept": "text/html"})[1]
+    ticket = page.split(b'data-ticket="')[1].split(b'"')[0].decode()
+
+    def exchange(query="", value=ticket):
+        headers = {"X-Waf-Ticket": value}
+        return stack.visit(
+            "windows", "/_waf_verify" + query, method="POST", headers=headers
+        )
+
+    unknown = exchange(value="1.2.3")
+    attack = exchange("?q=%3Cscript%3Ealert(1)%3C/script%3E")
+    assert unknown == attack and attack[0] == 403, (unknown, attack)
+    eventually(lambda: stack.api("windows/events?reason=inspection")["events"])
+    recorded = stack.api("windows/events?reason=inspection")["events"]
+    assert len(recorded) == 1 and recorded[0]["crs"]["blocking_rule"] == 949110
+    assert recorded[0]["crs_strikes"] == 1 and recorded[0]["method"] == "POST"
+    peer = recorded[0]["address"]
+    stack.api("windows/bans", {"address": peer, "seconds": 60})
+    assert exchange() == unknown
+    stack.api("windows/bans/" + peer, method="DELETE")
+    assert exchange()[0] == 204
+    logs = compose("logs", "gateway", "collector")
+    assert ticket not in logs and "alert(1)" not in logs
+    print("Bans and evidence on the verification endpoint passed", flush=True)
 
 
 def changing(stack):
@@ -455,6 +594,7 @@ def run(folder):
     origins(stack)
     matching(stack)
     bodies(stack)
+    hardening(stack)
     changing(stack)
 
 
