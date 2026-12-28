@@ -96,7 +96,11 @@ impl Origin {
         match self.address() {
             Some(IpAddr::V6(ip)) => format!("[{ip}]:{}", self.port),
             Some(ip) => format!("{ip}:{}", self.port),
-            None if self.resolve => format!("{}:{} resolve", self.service, self.port),
+            // Otherwise one slow answer would take the whole site offline for ten seconds.
+            // nginx makes that exception for a lone server only without `resolve`.
+            None if self.resolve => {
+                format!("{}:{} resolve max_fails=0", self.service, self.port)
+            }
             None => format!("{}:{}", self.service, self.port),
         }
     }
@@ -134,14 +138,17 @@ mod tests {
     #[test]
     fn names_and_addresses() {
         for (address, server) in [
-            ("wordpress", "wordpress:443 resolve"),
-            ("my_app", "my_app:443 resolve"),
-            ("app-", "app-:443 resolve"),
+            ("wordpress", "wordpress:443 resolve max_fails=0"),
+            ("my_app", "my_app:443 resolve max_fails=0"),
+            ("app-", "app-:443 resolve max_fails=0"),
             (
                 "wp.internal.example.com",
-                "wp.internal.example.com:443 resolve",
+                "wp.internal.example.com:443 resolve max_fails=0",
             ),
-            ("host.docker.internal", "host.docker.internal:443 resolve"),
+            (
+                "host.docker.internal",
+                "host.docker.internal:443 resolve max_fails=0",
+            ),
             ("10.0.0.5", "10.0.0.5:443"),
             ("2001:db8::5", "[2001:db8::5]:443"),
         ] {

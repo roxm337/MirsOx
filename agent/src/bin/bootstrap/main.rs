@@ -414,7 +414,10 @@ shop={requests=1,seconds=10}
         assert!(plan.nginx.contains("location ^~ /cart/ {"));
         assert!(plan.nginx.contains("location / { return 404; }"));
         assert!(plan.nginx.contains("upstream waf_origin_shop {"));
-        assert!(plan.nginx.contains("server origin:8443 resolve;"));
+        assert!(
+            plan.nginx
+                .contains("server origin:8443 resolve max_fails=0;")
+        );
         assert!(plan.nginx.contains("keepalive 32;"));
         assert!(plan.nginx.contains("proxy_ssl_name origin;"));
         assert!(plan.nginx.contains("proxy_pass https://waf_origin_shop;"));
