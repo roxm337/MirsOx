@@ -447,6 +447,8 @@ def run(authorities):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
+    # A run that stops early must not leave the last report behind.
+    OUTPUT.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         try:
             run(prepare(Path(folder)))
