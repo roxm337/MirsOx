@@ -456,6 +456,9 @@ impl Batch {
         } else {
             (classify(status, &reason, &origin), status)
         };
+        if why == "inspection" && evidence.is_none() {
+            health.collection.evidence_missing += 1;
+        }
         self.evidence
             .push(if matches!(why.as_str(), "inspection" | "response") {
                 evidence.map(|e| *e)
@@ -1027,6 +1030,7 @@ mod tests {
 
     #[test]
     fn stopped_responses_are_crs_blocks() {
+        let health = std::cell::RefCell::new(Receiver::default());
         let event = |evidence: Option<serde_json::Value>, status, origin: &str| {
             let mut batch = Batch::default();
             let packet = serde_json::json!({
@@ -1048,7 +1052,7 @@ mod tests {
                 packet,
                 &HashMap::from([(site.host.clone(), site)]),
                 &Signer::new_from_slice(b"fixture").unwrap(),
-                &mut Receiver::default(),
+                &mut health.borrow_mut(),
                 &Default::default(),
             );
             (
@@ -1068,6 +1072,10 @@ mod tests {
         }
         let (action, _, status, evidence) = event(None, 200, "200");
         assert_eq!((action.as_str(), status, evidence), ("allowed", 200, None));
+        assert_eq!(health.borrow().collection.evidence_missing, 0);
+        // CRS refused this request, and the rule behind it never arrived.
+        assert_eq!(event(None, 403, "").1, "inspection");
+        assert_eq!(health.borrow().collection.evidence_missing, 1);
     }
 
     #[test]
