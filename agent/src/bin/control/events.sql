@@ -1,6 +1,6 @@
 SELECT row_to_json(result) FROM (
 WITH page AS MATERIALIZED (
-    SELECT e.*,host(c.address) AS address,i.state,i.note
+    SELECT e.*,host(c.address) AS address,i.state,i.note,i.revision AS incident_revision
     FROM traffic e LEFT JOIN recent_clients c ON c.site=e.site AND c.client=e.client
         AND c.seen>now()-interval '1 hour' AND $2
     LEFT JOIN investigations i ON i.site=e.site AND i.request_id=e.request_id

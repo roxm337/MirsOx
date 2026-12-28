@@ -158,3 +158,4 @@ CREATE TABLE IF NOT EXISTS console_sessions (
 );
 CREATE INDEX IF NOT EXISTS console_expiry ON console_sessions(expires);
 CREATE INDEX IF NOT EXISTS console_owner ON console_sessions(name);
+ALTER TABLE investigations ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;

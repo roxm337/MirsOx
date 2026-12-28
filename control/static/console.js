@@ -256,6 +256,7 @@ function explorer(data) {
 function incidentForm(e) {
   return `<form class="stack" id="triage" data-id="${h(e.request_id)}">
  <h3>${e.state ? "Incident review" : "Open an incident"}</h3>
+ <input type="hidden" name="expected_revision" value="${h(e.incident_revision || 0)}">
  <label>Status<select name="state">${options({ open: "Open", reviewing: "In review", resolved: "Resolved" }, e.state)}</select></label>
  <label>Investigation notes<textarea maxlength="500" name="note" placeholder="What happened? Do not include secrets.">${h(e.note)}</textarea></label>
  <button class="primary">${e.state ? "Save incident" : "Create incident"}</button></form>`;
@@ -1685,7 +1686,7 @@ document.addEventListener("submit", (event) => {
         await save(
           "/incidents/" + f.dataset.id,
           "PUT",
-          data,
+          { ...data, expected_revision: Number(data.expected_revision) },
           "Incident saved.",
         );
         break;
