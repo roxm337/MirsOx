@@ -12,6 +12,7 @@ from recovery import Recovery
 from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, compose, eventually
 
 PAYLOAD = '{"input":"<script>alert(1)</script>"}'
+TYPED = ["-H", "Content-Type: application/json", "-d"]
 
 
 def raw(*args, expect=0):
@@ -136,8 +137,8 @@ def response_blocks():
 def attribution():
     config = hashlib.sha256((ROOT / "demo/sites.toml").read_bytes()).hexdigest()
     curl("/allowed")
-    curl("/", "-H", "Content-Type: application/json", "-d", PAYLOAD)
-    eventually(lambda: len(events("reason=inspection")) == 3)
+    curl("/", *TYPED, PAYLOAD)
+    eventually(lambda: len(events("reason=inspection")) == 6)
     state = json.loads(fetch("v1/sites/shop"))
     assert state["generation"] == config[:16]
     change = {"expected_revision": state["revision"], "policy": state["policy"]}
@@ -185,12 +186,11 @@ def confidential():
         fields += ["-H", f"{name} {MARK}-{name[:3]}"]
     body = json.dumps({"name": MARK + "-body"})
     attack = json.dumps({"input": f"<script>{MARK}</script>"})
-    typed = ["-H", "Content-Type: application/json", "-d"]
     path = f"/{MARK}-path?q={MARK}-query"
     assert curl(path, *fields) == 200
-    assert curl(path, *fields, *typed, body) == 200
+    assert curl(path, *fields, *TYPED, body) == 200
     assert curl(path, *fields, agent=f"ExampleBot {MARK}") == 403
-    assert curl(path, *fields, *typed, attack) == 403
+    assert curl(path, *fields, *TYPED, attack) == 403
     assert curl(path + "&x=<script>alert(1)</script>", *fields) == 403
     assert curl(f"/{MARK}//path?q={MARK}", *fields) == 400
     curl(f"/listing?q={MARK}-query", *fields)
@@ -234,8 +234,12 @@ def evidence():
     # A byte outside UTF-8 must not separate a block from its rule.
     curl("/", "-H", "Referer: \udcff", "-H", "Content-Type: text/plain", "-d", PAYLOAD)
     curl("/?q=<script>alert(1)</script>", "-H", "Referer: \udcff")
-    eventually(lambda: len(events("reason=inspection")) == 2)
-    assert events("reason=inspection")[0]["crs"]["blocking_rule"] == 949110
+    # Neither must a header that looks like part of the connector message.
+    for text in ('[file "', '[unique_id "x"]', '[hostname "'):
+        curl("/", "-H", f"Referer: {text}", *TYPED, PAYLOAD)
+    eventually(lambda: len(events("reason=inspection")) == 5)
+    for event in events("reason=inspection"):
+        assert event["crs"]["blocking_rule"] == 949110, event
     assert metric("waf_crs_evidence_missing_total") == 0
     print("CRS evidence survives floods and unusual bytes", flush=True)
 

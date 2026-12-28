@@ -25,9 +25,15 @@ static SCORE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 // nginx names what it was doing, such as "while sending to client", before its own fields.
-// Their presence shows that the connector message is complete.
 static CONTEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""\](?: while [A-Za-z0-9/ -]{1,64})?, client: "#).unwrap());
+
+// The complete connector message. A visitor chooses the referrer that nginx adds after it,
+// and could imitate a connector field there to make the evidence look ambiguous.
+fn connector(line: &str) -> Option<&str> {
+    let end = CONTEXT.find(line)?.start() + "\"]".len();
+    Some(&line[..end])
+}
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let (_, rest) = line.split_once(key)?;
@@ -180,6 +186,7 @@ impl Pending {
     }
 
     pub fn record(&mut self, line: &str) -> Option<()> {
+        let line = connector(line)?;
         let prefix = PREFIX.captures(line)?;
         let rule = RULE.captures(line)?;
         let id: u32 = rule[2].parse().ok()?;
@@ -197,7 +204,6 @@ impl Pending {
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-            || !CONTEXT.is_match(line)
         {
             return None;
         }
@@ -361,6 +367,30 @@ pub mod tests {
         assert_eq!(event["rules"][0]["id"], 941100);
         assert_eq!(event["rules"].as_array().unwrap().len(), 1);
         assert!(event.get("response").is_none());
+    }
+
+    #[test]
+    fn a_visitor_cannot_hide_evidence_in_the_fields_nginx_adds() {
+        for text in [
+            "[file \"",
+            "[unique_id \"x\"]",
+            "[hostname \"",
+            "[severity \"9\"]",
+        ] {
+            let mut pending = Pending::new();
+            for block in [false, true] {
+                let line = format!("{}, referrer: \"{text}\"", sample(block));
+                pending.record(&line).unwrap();
+            }
+            let event = pending.take("shop.test", ID).unwrap();
+            assert_eq!(
+                (&event["score"], &event["rules"][0]["id"]),
+                (&json!(10), &json!(941100))
+            );
+            // Inside the connector message the same text stays ambiguous.
+            let line = sample(true).replace("private text", text);
+            assert!(pending.record(&line).is_none());
+        }
     }
 
     #[test]
