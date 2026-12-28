@@ -552,6 +552,9 @@ user-agent = Mozilla/5.0
     recorded = stack.recorded("windows", query, {"status": 403})
     assert len(recorded) == 1 and recorded[0]["crs"]["blocking_rule"] == 949110
     assert recorded[0]["crs_strikes"] == 2 and recorded[0]["method"] == "POST"
+    # The refused ticket came first and left no record.
+    unrouted = stack.api("windows/events?route=-&limit=100")["events"]
+    assert {event["reason"] for event in unrouted} == {"inspection", "size"}
     peer = recorded[0]["address"]
     stack.api("windows/bans", {"address": peer, "seconds": 60})
     assert exchange() == unknown
