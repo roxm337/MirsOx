@@ -11,16 +11,14 @@ from typing import NamedTuple
 MARKER = re.compile(r"^# configuration file (/.+):$", re.MULTILINE)
 ESCAPES = {"t": "\t", "r": "\r", "n": "\n"}
 AGENT = "http://unix:/run/waf/agent.sock:"
+SETUP = ["/etc/modsecurity.d/setup.conf"]
+RULES = ("modsecurity_rules", "modsecurity_rules_file", "modsecurity_rules_remote")
 # These can answer a request without the approved origin.
 LOCAL = "rewrite|try_files|root|alias|index|perl|js_content"
 # Any of these inside a nested block could skip a control or reach another server.
 SENSITIVE = re.compile(
     "(modsecurity.*|auth_request|limit_(req|conn).*|satisfy|allow|deny|internal"
     f"|error_page|.*_pass|location|{LOCAL})"
-)
-WEAKER = re.compile(
-    r"Sec(RuleEngine|RequestBodyAccess)\s+(?!On\b)|SecRule(Remove|Update)|ctl:",
-    re.IGNORECASE,
 )
 
 
@@ -156,7 +154,8 @@ def controls(place, server, http):
         dry = last(name + "_dry_run", *levels) == ["on"]
         if (last(name, *levels) or [""])[0] == zone and not dry:
             found.add(check)
-    if last("modsecurity", *levels) == ["on"]:
+    loaded = last("modsecurity_rules_file", *levels) == SETUP
+    if last("modsecurity", *levels) == ["on"] and loaded:
         found.add("crs")
     if last("auth_request", *levels) == ["/_waf_check"]:
         found.add("agent")
@@ -200,7 +199,7 @@ class Comparison:
             self.check("gateway", "http", name + "_zone", per_visitor)
         agent = self.upstreams.get("waf_checks") == [["unix:/run/waf/agent.sock"]]
         self.check("gateway", "http", "agent_upstream", agent)
-        self.weaker("gateway", "http", self.http)
+        self.rules("gateway", "http", self.http)
         remaining = list(every(self.http, "server"))
         for listener in sorted({e["bind"] for e in self.manifest["listeners"]}):
             default = listener == "8443"
@@ -238,16 +237,11 @@ class Comparison:
             if match in found:
                 yield match, entry, found[match]
 
-    def weaker(self, site, match, block):
-        """Only the image's own rule setup is known to keep inspection on."""
-        for item in block:
-            if item.name == "modsecurity_rules":
-                self.check(
-                    site, match, "weaker_rules", not WEAKER.search(" ".join(item.args))
-                )
-            elif item.name in ("modsecurity_rules_file", "modsecurity_rules_remote"):
-                known = item.args == ["/etc/modsecurity.d/setup.conf"]
-                self.check(site, match, "unknown_rules_file", known)
+    def rules(self, site, match, block):
+        """Any rule outside the image's own setup could weaken inspection."""
+        setup = ("modsecurity_rules_file", SETUP)
+        known = all(item[:2] == setup for item in block if item.name in RULES)
+        self.check(site, match, "undeclared_rules", known)
 
     def listener(self, bind, server):
         declared = {
@@ -255,12 +249,13 @@ class Comparison:
             for e in self.manifest["listeners"]
             if e["bind"] == bind and "match" in e
         }
+        single = len(every(server, "listen")) == 1
+        self.check("gateway", bind, "extra_listener", single)
         if not declared:
             rejects = last("ssl_reject_handshake", server) == ["on"]
             self.check("gateway", bind, "handshake_accepted", rejects)
-            self.check(
-                "gateway", bind, "default_answer", last("return", server) == ["421"]
-            )
+            answer = last("return", server) == ["421"] and not every(server, "if")
+            self.check("gateway", bind, "default_answer", answer)
         for match, entry, place in self.places("gateway", server, declared):
             if entry["class"] == "health":
                 target = last("proxy_pass", place) == [AGENT + "/ready"]
@@ -278,6 +273,18 @@ class Comparison:
     def passes(block):
         return any(item.name.endswith("_pass") for item in block)
 
+    @staticmethod
+    def local(block, more="return"):
+        return any(re.fullmatch(f"{LOCAL}|{more}", item.name) for item in block)
+
+    def handler(self, site, match, place):
+        """An error handler may only refuse, whatever condition applies."""
+        codes = [i.args[0] for i in (*place, *nested(place)) if i.name == "return"]
+        refuses = all(re.fullmatch("[45][0-9]{2}", code) for code in codes)
+        refuses = refuses and bool(every(place, "return"))
+        self.check(site, match, "accepting_handler", refuses)
+        self.check(site, match, "forwarding_handler", not self.passes(place))
+
     def generation(self, site, match, place):
         sent = [
             item.args[1:]
@@ -291,14 +298,17 @@ class Comparison:
         listens = [item.args for item in every(server, "listen")]
         self.check(name, "server", "listener", listens == [["8443", "ssl"]])
         self.check(name, "server", "server_target", not self.passes(server))
-        self.weaker(name, "server", server)
+        answers = self.local(server, "return|error_page")
+        self.check(name, "server", "server_answer", not answers)
+        self.rules(name, "server", server)
         self.guard(site, server)
         shared = {e["match"]: e for e in self.manifest["per_site"]}
         routes = {e["match"]: e for e in site["locations"]}
         self.check(name, "server", "overlapping_match", not shared.keys() & routes)
         for match, entry, place in self.places(name, server, shared | routes):
-            self.weaker(name, match, place)
-            inner = [i for i in nested(place) if SENSITIVE.fullmatch(i.name)]
+            self.rules(name, match, place)
+            strict = entry["action"] in ("forward", "policy_decision")
+            inner = [i for i in nested(place) if strict or SENSITIVE.fullmatch(i.name)]
             self.check(name, match, "nested_control", not inner)
             satisfy = last("satisfy", place, server, self.http)
             self.check(name, match, "satisfy_any", satisfy in (None, ["all"]))
@@ -309,6 +319,15 @@ class Comparison:
                 target = last("proxy_pass", place)
                 expected = ["http://waf_checks/internal/v1/check"]
                 self.check(name, match, "check_target", target == expected)
+                sent = {i.args[0]: i.args[1] for i in every(place, "proxy_set_header")}
+                about = {
+                    "X-Site": name,
+                    "X-Route": "$route_id",
+                    "X-Client": "$remote_addr",
+                }
+                cached = last("proxy_cache", place, server, self.http) or ["off"]
+                fresh = about.items() <= sent.items() and cached == ["off"]
+                self.check(name, match, "check_request", fresh)
                 self.generation(name, match, place)
             elif entry["class"] == "verification":
                 target = last("proxy_pass", place) == [AGENT + "/internal/v1/verify"]
@@ -316,7 +335,7 @@ class Comparison:
                 self.generation(name, match, place)
                 self.declared(name, match, entry, controls(place, server, self.http))
             elif entry["class"] == "error":
-                self.check(name, match, "forwarding_handler", not self.passes(place))
+                self.handler(name, match, place)
             else:
                 self.answer(name, match, entry, place)
 
@@ -348,6 +367,10 @@ class Comparison:
         ]
         proxied = site["client_identity"] == "trusted_proxy"
         self.check(name, "server", "client_identity", trusted == [proxied] * 3)
+        # One for the TLS name, two for the Host header and one for the path.
+        conditions = 4 + (not site["path_parameters"]) + proxied
+        declared = len(every(server, "if")) <= conditions
+        self.check(name, "server", "undeclared_condition", declared)
 
     def declared(self, site, match, entry, found):
         names = set(entry["checks"])
@@ -373,10 +396,9 @@ class Comparison:
         self.check(name, match, "route", values.get("$route_id") == entry["route"])
         upgrade = "$ws" if entry["websocket_handshake"] else ""
         self.check(name, match, "websocket", values.get("$upgrade_to") == upgrade)
-        local = [i for i in place if re.fullmatch(LOCAL + "|return", i.name)]
-        self.check(name, match, "local_content", not local)
+        self.check(name, match, "local_content", not self.local(place))
         pages = [" ".join(i.args) for i in every(place, "error_page")]
-        handled = {"403 = @refused", "500 = @unavailable"} <= set(pages)
+        handled = sorted(pages) == ["403 = @refused", "500 = @unavailable"]
         self.check(name, match, "error_handler", handled)
 
 

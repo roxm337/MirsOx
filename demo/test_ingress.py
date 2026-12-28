@@ -123,9 +123,28 @@ class Config(unittest.TestCase):
             ),
             (
                 "proxy_ssl_server_name on;",
-                "modsecurity_rules 'SecRuleEngine DetectionOnly';",
-                "weaker_rules",
+                "if ($arg_x) { return 200; }",
+                "nested_control",
             ),
+            (
+                "proxy_ssl_server_name on;",
+                "modsecurity_rules 'SecRuleEngine DetectionOnly';",
+                "undeclared_rules",
+            ),
+            (
+                "server_tokens off;",
+                "modsecurity_rules 'SecAction \"id:1,phase:1,nolog,allow\"';",
+                "undeclared_rules",
+            ),
+            ("proxy_method POST;", "proxy_cache decisions;", "check_request"),
+            ("X-Client $remote_addr;", "X-Client 192.0.2.1;", "check_request"),
+            (
+                "error_page 500 = @unavailable;",
+                "error_page 500 = @unavailable; error_page 502 =200 @refused;",
+                "error_handler",
+            ),
+            ("return 403;", "return 200;", "accepting_handler"),
+            ("    return 503;\n", "", "accepting_handler"),
             (
                 "location @unavailable {",
                 "location /open { root /; } location @unavailable {",
@@ -134,11 +153,28 @@ class Config(unittest.TestCase):
             ("location @unavailable {", "location @other {", "missing_location"),
             (
                 "location @unavailable {",
+                "return 200; location @unavailable {",
+                "server_answer",
+            ),
+            (
+                "location @unavailable {",
+                "rewrite ^/a /b last; location @unavailable {",
+                "server_answer",
+            ),
+            (
+                "location @unavailable {",
+                "if ($arg_x) { return 200; } location @unavailable {",
+                "undeclared_condition",
+            ),
+            (
+                "location @unavailable {",
                 "satisfy any; location @unavailable {",
                 "satisfy_any",
             ),
             ("ssl_reject_handshake on;", "", "handshake_accepted"),
             ("return 421;", "return 200;", "default_answer"),
+            ("return 421;", "return 421; if ($arg_x) {}", "default_answer"),
+            ("return 421;", "return 421; listen 8080;", "extra_listener"),
             (
                 "include /rendered/sites.conf;",
                 "include /rendered/sites.conf; server { listen 8080; }",
@@ -181,6 +217,11 @@ class Config(unittest.TestCase):
                 findings = compare(join(files), self.manifest)["findings"]
                 self.assertIn("digest", {f["problem"] for f in findings})
 
+    def test_engine_without_rules_is_found(self):
+        files = dump(self.manifest)
+        files["/etc/nginx/conf.d/modsecurity.conf"] = "modsecurity on;\n"
+        self.assertIn("missing_control:crs", self.problems(files))
+
     def test_trusted_proxy_binding(self):
         proxy = (
             "real_ip_header X-Forwarded-For;\nset_real_ip_from 192.0.2.1/32;\n"
@@ -191,7 +232,7 @@ class Config(unittest.TestCase):
             ("trusted_proxy", proxy, set()),
             ("trusted_proxy", proxy.split("if")[0], {"client_identity"}),
             ("trusted_proxy", "", {"client_identity"}),
-            ("peer", proxy, {"client_identity"}),
+            ("peer", proxy, {"client_identity", "undeclared_condition"}),
         ):
             shop["client_identity"] = identity
             files = dump(self.manifest)
