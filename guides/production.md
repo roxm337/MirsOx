@@ -21,7 +21,7 @@ curl -fLO $SOURCE/releases/download/v$VERSION/$FILE
 curl -fLO $SOURCE/releases/download/v$VERSION/$FILE.sigstore.json
 
 COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d
-docker run --rm -v "$PWD:/w:ro" $COSIGN \
+docker run --rm --user 0 -v "$PWD:/w:ro" $COSIGN \
   verify-blob-attestation --type slsaprovenance1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity $SOURCE/.github/workflows/release.yml@refs/tags/v$VERSION \
@@ -120,7 +120,7 @@ sudo certbot certonly --webroot -w "$PWD/.runtime/acme" -d blog.example.com \
 ./mirsox up
 ```
 
-`up` shows what the change does to stored policies before anything stops. Visitors were offline for about four seconds in a local test, while the services restarted. If the new configuration does not work, `up` returns to the former one by itself and leaves your files in `config` with the ending `.refused`.
+`up` shows what the change does to stored policies before anything stops. Visitors were offline for about four seconds in a local test, while the services restarted. If the new configuration does not work, `up` returns to the former one by itself and leaves your files in `config` with the ending `.refused`. That includes files of MirsOx that you changed, such as `gateway/forward.inc`.
 
 **To undo a change,** run this. If your latest edit does not run, because `up` was interrupted or you have not run it yet, this drops the edit and starts the configuration that worked. Otherwise it returns to the configuration before that, and a second run undoes the undo.
 
@@ -143,7 +143,7 @@ Read the [changelog](../CHANGELOG.md) of the new version first and make a backup
 
 The command downloads the release, checks its signature as above and refuses anything that does not pass. It then replaces the files of MirsOx, downloads the images and restarts the services. If the new version does not work, it puts the former one back and starts it again.
 
-If you changed files that belong to MirsOx, such as `gateway/forward.inc`, the command names them and stops. Keep a copy of your changes and add `--overwrite`.
+If you changed files that belong to MirsOx, such as `gateway/forward.inc`, the command names them and stops. Keep a copy of your changes and add `--overwrite`. It never replaces a file of your own that happens to have the name of a new one, and asks you to move it.
 
 **To return to the version before the last update,** also after you changed `config/` in the meantime, run this. It brings back the settings of that time as well.
 
@@ -153,11 +153,14 @@ If you changed files that belong to MirsOx, such as `gateway/forward.inc`, the c
 
 An older version may not know a kind of policy that a newer one introduced. The command then publishes the last earlier policy that it knows, and says so.
 
-**Without internet access on the server,** copy both files of the release there and load the images that `release.json` lists. The check of the signature itself still needs to reach the public Sigstore service, so do it on another computer and add `--without-signature` on the server.
+**If the server cannot reach GitHub's website,** download both files of the release on another computer and copy them to the server.
 
 ```sh
-./mirsox update 0.2.1 --archive mirsox-0.2.1.tar.gz --without-signature
+./mirsox update 0.2.1 --archive mirsox-0.2.1.tar.gz \
+  --signature mirsox-0.2.1.tar.gz.sigstore.json
 ```
+
+The server still needs the registries of the images that `release.json` lists, and the public Sigstore service for the signature. If only Sigstore is out of reach, check the signature on the other computer as shown in [Before you start](#before-you-start) and use `--without-signature` in place of `--signature`. An installation without any internet access is not supported yet.
 
 ## Back up and restore
 
@@ -187,9 +190,11 @@ cd mirsox
 ./mirsox up
 ```
 
-`init --from` copies the secrets, certificates and settings from the other folder and leaves that folder as it is. Your `demo/sites.toml` becomes `config/sites.toml`, and `compose.override.yaml` becomes `config/compose.yaml`. If you stay in the same git copy, use `init --adopt` instead. `up` removes the sample containers. The gateway now listens on ports 80 and 443 of every address, and not only on this server.
+`init --from` copies the secrets, certificates and settings from the other folder and leaves that folder as it is. Your `demo/sites.toml` becomes `config/sites.toml`, and `compose.override.yaml` becomes `config/compose.yaml`. If you stay in the same git copy, use `init --adopt` instead. If a mistake in an option stops the command, correct it and run the same command again. `up` removes the sample containers. The gateway now listens on ports 80 and 443 of every address, and not only on this server.
 
 **To go back,** return to the former folder and run `docker compose up -d --no-build --force-recreate --wait`. In the same git copy, first remove the lines `COMPOSE_FILE` and `WAF_SHARED_TOKENS` from `.env` and run `./demo/init.sh`.
+
+`init --from` can also bring a production installation to another folder. Certbot then still renews for the former folder, so run the command under [Renew certificates](#renew-certificates) again for each certificate.
 
 ## Build it yourself
 
