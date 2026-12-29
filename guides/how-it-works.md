@@ -28,6 +28,8 @@ The gateway removes the client-address and identity headers of common proxies an
 
 [nginx subrequest semantics](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) require the agent to use 403 internally for controlled denials. The gateway maps quota refusals to 429 with a retry delay and dependency failures to 503. An agent allow cannot override a CRS block.
 
+[CRS exceptions](policies.md#correct-a-false-block) travel in the signed policy. The agent verifies the policy and writes a rule file for each site into a new folder on the socket volume, named after its contents. It builds the rules from checked values, so no operator text reaches nginx. A [script](../gateway/rules.sh) in the gateway copies the folder, runs `nginx -t` and reloads. If nginx refuses the files, the former ones stay. The rules sit inside the server block of their site, so they never depend on the Host header. Each readiness check carries the version that nginx has loaded, and only that marks a change as applied.
+
 ## Policy agent
 
 The Rust agent handles checks on a Unix socket. Each gateway worker can reuse up to 32 idle Unix socket connections for checks, with a 10-second idle timeout and a limit of 1,000 requests per connection. The agent makes a fresh decision for every request and matches user agents and merged IPv4/IPv6 intervals locally.
@@ -80,7 +82,7 @@ The gateway sends structured access metadata, nginx request errors and transient
 
 Each event names what decided it: the policy revision, the configuration generation and the versions of nginx, ModSecurity and CRS in the gateway. The generation is the start of the SHA-256 digest of `demo/sites.toml`. A request that the gateway or CRS refused before the policy check, or that the agent did not answer, has no revision. Events from before version 0.2 show these fields as unknown.
 
-A request to the verification endpoint leaves no event. The gateway sends only its ID, so the collector can release its CRS evidence and count the request.
+A request to the verification endpoint leaves an event only when CRS refuses it. Otherwise the gateway sends just its ID, so the collector can release its CRS evidence and count the request.
 
 ## Event delivery and retention
 

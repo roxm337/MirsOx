@@ -47,7 +47,7 @@ The gateway checks site identity and path constraints before forwarding. The lon
 | Compressed request bodies (`Content-Encoding`) | Refused with 403, or 400 if CRS cannot parse the content |
 | gRPC, other content types outside the CRS list, and bodies without a content type | Refused with 403 |
 
-**Known false block:** CRS rule 942100 reads some short, ordinary Arabic text as SQL injection. For example, the comment "مرحبا هذا المنتج رائع" gets 403 in a JSON field, a form field or a query. This build has no setting to exempt one site from a CRS rule.
+**Known false block:** CRS rule 942100 reads some short, ordinary Arabic text as SQL injection. For example, the comment "مرحبا هذا المنتج رائع" gets 403 in a JSON field, a form field or a query. [Add an exception](policies.md#correct-a-false-block) for the fields of your site that need it.
 
 A site with [path settings](sites.md#origins-that-serve-one-page-under-several-paths) lists extra locations. `alias` marks the paths of an alias. A pattern location ignores letter case.
 
@@ -84,7 +84,7 @@ Then compare the candidate with the configuration that nginx reads, including th
 docker compose exec -T gateway nginx -T 2>/dev/null | python3 demo/ingress_config.py .runtime/candidate.json
 ```
 
-The command checks every listener, server name and location. It also checks that each application location really uses inspection, the agent decision, both limits and the approved origin, and that nothing else can answer a request or change the rules. It prints only the generation, a digest and the names of any problems, and exits with 1 if it finds one. It also compares the burst, connection and body limits with the inventory, but not the contents of nginx maps. A `missing_control` problem means a declared check is absent. An `undeclared` problem means nginx has something that the inventory does not list.
+The command checks every listener, server name and location. It also checks that each application location really uses inspection, the agent decision, both limits and the approved origin, and that nothing else can answer a request or change the rules. It prints only the generation, a digest and the names of any problems, and exits with 1 if it finds one. It also compares the burst, connection and body limits with the inventory, but not the contents of nginx maps. [CRS exceptions](policies.md#correct-a-false-block) come from the signed policy and not from the site file, so the command lists them under `exceptions` for you to review. Any other rule is a problem. A `missing_control` problem means a declared check is absent. An `undeclared` problem means nginx has something that the inventory does not list.
 
 `nginx -T` reads the files on disk. If they changed after the gateway started, recreate the gateway first. The CRS rule files are not part of this output, so collect per-request evidence as well. Avoid sharing raw configuration dumps in CI logs or public issues.
 

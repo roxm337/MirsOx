@@ -19,6 +19,11 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 - An IPv6 listener on hosts that support IPv6. HTTP/2 is now declared explicitly.
 - `WAF_WORKER_CONNECTIONS` and `WAF_ARGUMENTS_LIMIT` set the gateway capacity.
 
+**CRS exceptions**
+
+- Stop one CRS rule from checking one field below one path of a site, until a date. This [corrects false blocks](guides/policies.md#correct-a-false-block), such as rule 942100 on short Arabic comments, and leaves every other check on. Exceptions are part of the signed policy, end within 90 days and appear in the audit log.
+- The gateway tests each change before it loads it, and keeps the former rules if nginx refuses it. The console shows a revision as applied only when nginx confirms it.
+
 **Access**
 
 - A metrics-only credential in `.runtime/metrics/token`. Prometheus can scrape without console access, and scraping continues when shared tokens are off.

@@ -24,6 +24,7 @@ Put MirsOx in front of one or more web applications. Each request is inspected a
 - **Bot and abuse control:** 29 crawler, proxy and reputation lists, rate limits, browser checks and timed bans.
 - **Your existing servers:** protect applications in containers or on other hosts, with checked origin certificates.
 - **Observe first:** see what a filter or rule would match before it blocks anyone.
+- **Narrow exceptions:** correct a false block for one rule, field and path, until a date you choose.
 - **Clear investigations:** follow a request from the live view to the rule and evidence behind the decision.
 - **Safe changes:** policies are versioned and signed. Altered or outdated ones are rejected.
 - **Team access:** named accounts with an authenticator, a role for each site and an audit log.
@@ -103,7 +104,7 @@ MirsOx never sends a visitor's IP address to a list provider. Request bodies, qu
 - **Network:** keep your applications and the console private. Check that MirsOx [sees real client addresses](guides/sites.md#client-ip-behind-a-proxy).
 - **Recovery:** protect the signing keys and secrets, and [practise a restore](guides/operations.md#backup-and-disaster-recovery).
 - **Data:** review list licenses, how long events are kept, and who can read the telemetry volume. Container logs hold no visitor addresses or URLs.
-- **Languages:** the rule set blocks some short, ordinary Arabic text as SQL injection. Test real comments and forms from your site first. See [protocol support](guides/ingress.md#protocol-support).
+- **Languages:** the rule set blocks some short, ordinary Arabic text as SQL injection. Test real comments and forms from your site first, and [correct false blocks](guides/policies.md#correct-a-false-block).
 - **Your application:** keep its own sign-in, permission and account limits. MirsOx checks how a WebSocket opens, not the messages that follow, and does not yet use failed sign-ins from your application.
 
 ## Contributing

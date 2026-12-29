@@ -43,7 +43,8 @@ These are documented limits, not vulnerabilities:
 - the demo uses short-lived self-signed certificates and serves the console over HTTP on loopback
 - MirsOx inspects the WebSocket handshake, not the messages that follow
 - CRS does not inspect the contents of uploaded files
-- CRS rule 942100 refuses some short, ordinary Arabic text
+- CRS rule 942100 refuses some short, ordinary Arabic text until you add an exception
+- a CRS exception lets through attacks that only the excepted rule recognizes, in that field
 - account activity does not record source addresses or the use of shared tokens
 - anyone who controls the Docker host controls MirsOx
 

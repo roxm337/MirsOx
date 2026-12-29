@@ -47,6 +47,7 @@ The control service checks these conditions every five seconds and never needs P
 | `collector`, `gateway` | No recent status from the collector, or the gateway is not ready |
 | `ban_store`, `quota_store` | That Redis server does not answer |
 | `ban_store_full` | The ban store uses over 90% of its memory. New bans fail when it is full. |
+| `crs_exceptions` | The gateway refused the latest [CRS exceptions](policies.md#correct-a-false-block) of a site. The former ones still apply, and the gateway log has the reason. |
 | `quota_evictions`, `quota_reset` | Quotas were forgotten because the store was full or restarted |
 
 Find them under **System health → Active warnings**, in the control service log, in the `warnings` field of `/v1/resources` and as `waf_warning{condition="..."}` in `/metrics`. If `WAF_ALERT_WEBHOOK` is set, each warning is also sent there when it starts and when it ends. See [notifications](console.md#live-traffic-reports-and-notifications).

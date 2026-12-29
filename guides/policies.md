@@ -61,6 +61,43 @@ The five-minute `__Host-waf_clearance` cookie is Secure, HttpOnly and SameSite=L
 
 **Under Attack** sets the score to 100, requires verification and halves selected route quotas, rounding up. This overrides Off and Observe. Choose 15 minutes, one hour or four hours in the console. The timer starts at review. The API accepts an absolute Unix expiry in seconds up to 24 hours ahead. The agent returns to the configured mode automatically at expiry. Publish with the timer set to Off to end it early.
 
+## Correct a false block
+
+CRS sometimes reads ordinary text as an attack. Rule 942100, for example, takes some short Arabic comments for SQL injection. Add an exception to stop **one rule** from checking **one field** below **one path** of a site. Everything else stays on: other rules still check that field, and the same rule still checks every other field, path and site.
+
+> [!WARNING]
+> An exception reduces protection. An attack that only this rule recognizes passes in that field. Fix the smallest case that you can confirm, and remove the exception when you no longer need it.
+
+1. In **Traffic explorer**, open the blocked request. Under the CRS evidence, note the matched rule and not the blocking rule 949110, which only adds up the score.
+2. Check that the text is harmless, and find the field in your application that sends it. MirsOx does not store field names or values.
+3. Go to **Security policies → CRS exceptions → Add exception**, review the change and publish it.
+4. Wait for **Revision applied**. The gateway loads the change within about 20 seconds, and nginx itself confirms it.
+
+| Field | Meaning |
+| --- | --- |
+| CRS rule | A detection rule from 911000 to 944999. Scoring and setup rules cannot have an exception. |
+| Path and below | `/api/comment` also covers `/api/comment/7`, but not `/api/comments`. Letter case matters, even with [`ignore_case`](sites.md#origins-that-serve-one-page-under-several-paths), and an alias needs its own exception. |
+| Field | `comment` or `comment[body]` for a form or query, `json.text` for JSON, `json.items[].note` for the items of a JSON list. Letter case does not matter. |
+| Ends | At most 90 days ahead. ModSecurity checks the date on every request, so an exception ends on time even if the console is off. Publish a later date to renew it. |
+| Owner and reason | Shown to everyone who can open the site, and written to the audit log |
+
+Each site can have 20 exceptions. An exception for a JSON list covers its first 50 items. Later items are still checked, and an exception can cover one list level.
+
+**If the gateway refuses a change,** the former exceptions keep working and the console shows a notice. The gateway tries again every 30 seconds and logs the reason. Without any usable exceptions, CRS blocks as usual. After a CRS upgrade, the console also names exceptions whose rule no longer exists.
+
+**Loading a change** starts new nginx workers. Open requests and WebSockets continue on the old ones, which stay in memory until those connections close. The gateway therefore loads at most one change every 10 seconds.
+
+In the API, exceptions are the `crs` part of a policy. `until` is a Unix time in seconds.
+
+```json
+"crs": {
+  "exceptions": [
+    { "rule": 942100, "path": "/api/comment", "field": "json.text",
+      "until": 1801128470, "owner": "sam", "reason": "Arabic comments, case 41" }
+  ]
+}
+```
+
 ## CRS evidence and automatic bans
 
 In **Traffic explorer**, search for a six-digit rule ID or select **WAF inspection** and open a request. Confirmed inbound CRS blocks show the blocking rule, inbound anomaly score and up to 32 distinct matched rules with categories and severities. A generic inspection response without a matching block record has no strike. Historical events are not backfilled.

@@ -36,8 +36,8 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 
 | Method and path | Who | Purpose |
 | --- | --- | --- |
-| GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat |
-| PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs. |
+| GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat. `exceptions.state` is `applied` when nginx runs the CRS exceptions of the policy, or `pending`, `failed` or `unknown`. `exceptions.unknown_rules` lists rules that the installed CRS version does not have. |
+| PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs, and `policy.crs` holds [CRS exceptions](policies.md#correct-a-false-block). |
 | GET /revisions | Viewer | List the last 50 revision numbers and publication times |
 | GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration, fitted to the current routes. `route_changes` lists the differences. If `restorable` is false, it gives the reason and `policy` is the stored text. |
 | PUT /profile | Operator | Set the display `name` and `team`. Send the current profile `revision`. Conflicting edits return 409. |
