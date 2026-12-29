@@ -24,12 +24,13 @@ docker compose build agent
 **1. Describe the site.** The command asks for what you leave out. In a script it never waits for an answer and stops with an error instead.
 
 ```sh
-./mirsox init --site shop --host shop.example.com --origin https://10.0.0.5:8443
+./mirsox init --site shop --host shop.example.com \
+  --origin https://10.0.0.5:8443 --origin-name shop.example.com
 ```
 
 | Your application | Add |
 | --- | --- |
-| Uses HTTPS and its certificate has another name | `--origin-name wiki.example.com` |
+| Uses HTTPS and you give its address, or its certificate has another name | `--origin-name` with the name in that certificate. The gateway refuses any other server. |
 | Uses a certificate from your own authority | `--origin-ca ca.pem` |
 | Runs in a container on this server | `--origin http://CONTAINER:PORT` and `--network NAME` with the Docker network of that container. Compose usually calls it `<project>_default`. |
 
@@ -44,7 +45,7 @@ sudo ./mirsox certificate shop \
   --key /etc/letsencrypt/live/shop.example.com/privkey.pem
 ```
 
-Any other certificate works the same way. The file needs the certificate first and then its chain. The command refuses a certificate for another name, one that ends within a day and one that does not match its key.
+Any other certificate works the same way. The file needs the certificate first and then its chain. The command refuses a certificate that browsers or nginx would refuse, such as one for another name, one that ends within a day or one that does not match its key.
 
 **3. Check everything.** This changes nothing. It sends one request to each application from the networks that the gateway will use.
 
@@ -84,7 +85,7 @@ sudo certbot reconfigure --cert-name shop.example.com \
   --deploy-hook "$PWD/mirsox certificate --certbot"
 ```
 
-Certbot tests the renewal before it saves this. After each renewal, MirsOx checks the new certificate, loads it without interrupting visitors and confirms that they get it. If that fails, the former certificate stays. One certificate can cover several sites.
+`reconfigure` needs certbot 2.3.0 or newer and tests the renewal before it saves this. With an older version, such as in Debian 12, run `certbot certonly --force-renewal -d shop.example.com` with the last two options instead. After each renewal, MirsOx checks the new certificate, loads it without interrupting visitors and confirms that they get it. If that fails, the former certificate stays. One certificate can cover several sites.
 
 **System health** shows when each certificate ends. From 14 days before, the console, the control service log and the [alert webhook](console.md#live-traffic-reports-and-notifications) carry a [warning](operations.md#warnings).
 
@@ -97,17 +98,25 @@ Edit `config/sites.toml` to add sites, routes or limits. [Configure sites](sites
 ./mirsox up
 ```
 
+**To add a site,** describe it in `config/sites.toml` first and lead its name to this server. Then get its certificate while MirsOx runs, and start.
+
+```sh
+sudo certbot certonly --webroot -w "$PWD/.runtime/acme" -d blog.example.com \
+  --deploy-hook "$PWD/mirsox certificate --certbot"
+./mirsox up
+```
+
 `up` shows what the change does to stored policies before anything stops. Visitors were offline for about four seconds in a local test, while the services restarted. If the new configuration does not work, `up` returns to the former one by itself and leaves your files in `config` with the ending `.refused`.
 
-**To undo a change that did work,** run this. A second run undoes the undo.
+**To undo a change,** run this. If your latest edit does not run, because `up` was interrupted or you have not run it yet, this drops the edit and starts the configuration that worked. Otherwise it returns to the configuration before that, and a second run undoes the undo.
 
 ```sh
 ./mirsox rollback
 ```
 
-If routes were renamed or removed in between, the current policy may not fit the earlier file. MirsOx then publishes the last earlier policy that fits as a new revision. Policy changes that you made since are not in it. **Revision history** and the audit log show both.
+If routes were renamed or removed in between, the current policy may not fit the earlier file. A route that returns gets the last limit that it had. If the current policy has rules for a route that is gone, MirsOx publishes the last earlier policy that fits, and policy changes that you made since are not in it. Either way this is a new revision, and the command and the audit log say what happened.
 
-A rollback covers `config/` and `.env`. It does not return to an older version of MirsOx. For that, restore a backup that you made with the older version.
+A rollback covers `config/` and `.env`. It does not return to an older version of MirsOx. For that, [restore a backup](#back-up-and-restore) that you made with the older version.
 
 ## Update MirsOx
 
@@ -126,7 +135,7 @@ docker compose build agent
 ./mirsox backup /srv/backups/mirsox-2027-01-01
 ```
 
-Copy the folder to another host, together with `.env`, `config/` and the keys in `.runtime`. A backup is useless without them. To restore, put those files back in a fresh copy of the same MirsOx version and run the following. The database must be empty.
+Copy the folder to another host, together with `.env`, `config/` and the keys in `.runtime`. A backup is useless without them. To restore, put those files back in a copy of the same MirsOx version and run the following. The database must be empty. On the same server, `docker compose down --volumes` empties it. **That deletes all present data for good,** so check the backup first.
 
 ```sh
 docker compose build agent
@@ -155,8 +164,8 @@ If you already protect an application with the edited demo files, keep your acco
 Set these in `.env` and run `./mirsox up`. An address in front of the port limits it to that address. The redirect always leads to port 443, so keep that port for visitors.
 
 ```sh
-WAF_TLS_PORT=192.0.2.10:443
-WAF_HTTP_PORT=192.0.2.10:80
+WAF_LISTEN_HTTPS=192.0.2.10:443
+WAF_LISTEN_HTTP=192.0.2.10:80
 ```
 
 If a load balancer or CDN stands in front of MirsOx, also set up the [client address](sites.md#client-ip-behind-a-proxy). Otherwise every visitor shares one limit.
