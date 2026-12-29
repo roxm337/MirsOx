@@ -208,6 +208,7 @@ services:
       - ./gateway/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
       - ./gateway:/etc/waf:ro
       - ./gateway/engine.envsh:/docker-entrypoint.d/05-engine.envsh:ro
+      - ./gateway/rules.sh:/docker-entrypoint.d/98-rules.sh:ro
       - ./.runtime/certs:/certs:ro
       - telemetry:/telemetry:ro
       - rendered:/rendered:ro

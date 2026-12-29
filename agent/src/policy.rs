@@ -3,13 +3,14 @@ use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::IpAddr,
     sync::{Arc, LazyLock},
 };
 
 use mirsox_agent::{
     Budget, Group, Mode,
+    inspection::Inspection,
     rules::{Action, Rule},
 };
 
@@ -151,12 +152,25 @@ pub struct Policy {
     pub quotas: HashMap<String, Budget>,
     filters: HashMap<Group, Mode>,
     networks: HashMap<Group, Ranges>,
+    #[serde(default)]
+    pub crs: Inspection,
 }
 
 #[derive(Deserialize)]
 pub struct Snapshot {
     pub generation: String,
     pub sites: HashMap<String, Policy>,
+}
+
+impl Snapshot {
+    /// The nginx settings of each site with CRS exceptions.
+    pub fn exceptions(&self) -> BTreeMap<String, String> {
+        let settings = self.sites.iter().map(|(id, p)| (id, p.crs.settings()));
+        settings
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(id, text)| (id.clone(), text))
+            .collect()
+    }
 }
 
 static BOT: LazyLock<Regex> = LazyLock::new(|| {

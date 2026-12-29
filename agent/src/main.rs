@@ -1,4 +1,5 @@
 mod challenge;
+mod exceptions;
 #[cfg(test)]
 mod feed_benchmark;
 mod gate;
@@ -11,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use exceptions::Exceptions;
 use policy::{Feeds, Match, Snapshot};
 use redis::{Script, aio::ConnectionManager};
 use std::{
@@ -40,6 +42,7 @@ struct App {
     limits: ConnectionManager,
     policy: watch::Receiver<Arc<Snapshot>>,
     feeds: watch::Receiver<Arc<Feeds>>,
+    exceptions: Arc<Exceptions>,
 }
 
 type Stamp = (u64, i64, i64);
@@ -365,7 +368,12 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     response
 }
 
+// The gateway says which exceptions it runs, whatever the outcome of the check.
 async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
+    app.exceptions.loaded(
+        header(&headers, "x-waf-rules").unwrap_or_default(),
+        header(&headers, "x-waf-unknown-rules").unwrap_or_default(),
+    );
     if header(&headers, "x-generation") != Some(app.policy.borrow().generation.as_str()) {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -383,6 +391,28 @@ async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
     }
 }
 
+async fn refused(State(app): State<App>, headers: HeaderMap) -> StatusCode {
+    if let Some(version) = header(&headers, "x-waf-rules") {
+        app.exceptions.failed(version);
+    }
+    StatusCode::NO_CONTENT
+}
+
+// Write the exceptions of each new policy. The gateway keeps blocking until it has them.
+async fn hand_over(mut app: App) {
+    while app.policy.changed().await.is_ok() {
+        loop {
+            let sites = app.policy.borrow_and_update().exceptions();
+            let exceptions = app.exceptions.clone();
+            match tokio::task::spawn_blocking(move || exceptions.publish(sites)).await {
+                Ok(Ok(())) => break,
+                _ => eprintln!("Could not write the CRS exceptions"),
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+}
+
 async fn heartbeat(mut app: App) {
     let mut meter = mirsox_agent::resources::Meter::default();
     loop {
@@ -396,6 +426,14 @@ async fn heartbeat(mut app: App) {
                 .arg(10)
                 .ignore();
         }
+        let exceptions = app.exceptions.report(app.policy.borrow().sites.keys());
+        pipeline
+            .cmd("SET")
+            .arg("waf:v1:system:exceptions")
+            .arg(exceptions.to_string())
+            .arg("EX")
+            .arg(10)
+            .ignore();
         let feeds = app.feeds.borrow().clone();
         pipeline
             .cmd("SET")
@@ -405,7 +443,10 @@ async fn heartbeat(mut app: App) {
             .arg(10)
             .ignore();
         let mut sample = meter.sample();
-        sample.enforcement = Some(app.gate.snapshot());
+        let mut enforcement = app.gate.snapshot();
+        let states = exceptions["sites"].as_object().into_iter().flatten();
+        enforcement.exceptions_refused = states.into_iter().any(|(_, state)| state == "failed");
+        sample.enforcement = Some(enforcement);
         pipeline
             .cmd("SET")
             .arg("waf:v1:system:resources")
@@ -473,7 +514,12 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
             },
             read_feeds,
         ),
+        exceptions: Arc::new(Exceptions::new(exceptions::FOLDER)),
     };
+    // Before the gateway starts, so that it begins with these exceptions.
+    let current = app.policy.borrow().exceptions();
+    app.exceptions.publish(current)?;
+    tokio::spawn(hand_over(app.clone()));
     tokio::spawn(heartbeat(app.clone()));
     if fs::exists(SOCKET)? {
         fs::remove_file(SOCKET)?;
@@ -500,6 +546,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/internal/v1/verify", post(challenge::verify))
         .route("/internal/v1/check", post(check))
+        .route("/internal/v1/refused", post(refused))
         .with_state(app);
     tokio::try_join!(async { axum::serve(listener, router).await }, async {
         axum::serve(intel, queries).await

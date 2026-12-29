@@ -60,6 +60,9 @@ pub struct Enforcement {
     pub cache_errors: u64,
     #[serde(default)]
     pub limits_errors: u64,
+    /// The gateway refused the latest CRS exceptions of a site and runs the former ones.
+    #[serde(default)]
+    pub exceptions_refused: bool,
     pub full: u64,
     pub queue_timeouts: u64,
     pub timeouts: u64,

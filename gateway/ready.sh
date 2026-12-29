@@ -29,4 +29,6 @@ if save $((probes + 1)); then
         save "$probes"
     fi
 fi
-exec curl -fsS --max-time 1 "$url/ready$query"
+# nginx names the CRS exceptions that it runs. rules.sh compares them with the wanted ones.
+exec curl -fsS --max-time 1 -o /dev/null -w '%header{x-waf-rules}\n' "$url/ready$query" \
+    > /tmp/waf-rules-loaded
