@@ -1,5 +1,6 @@
 //! Shared deployment contract for the management service and collector.
 pub mod geo;
+pub mod inspection;
 pub mod limits;
 pub mod paths;
 pub mod resources;
@@ -235,6 +236,8 @@ pub struct Policy {
     pub quotas: HashMap<String, Budget>,
     #[serde(default)]
     networks: HashMap<Group, Vec<String>>,
+    #[serde(default, skip_serializing_if = "inspection::Inspection::is_default")]
+    pub crs: inspection::Inspection,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -267,6 +270,7 @@ impl Default for Defense {
 
 pub fn validate(mut policy: Policy, site: &Site) -> Result<Value, &'static str> {
     rules::validate(&policy.rules, site)?;
+    policy.crs.validate()?;
     let d = &policy.defense;
     let mut selected = std::collections::HashSet::new();
     if !(1..=100).contains(&d.threshold)

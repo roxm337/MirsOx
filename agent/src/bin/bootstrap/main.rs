@@ -164,6 +164,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         if entry.initial.defense.attack_until > now + 86400 {
             return Err("Under Attack mode must expire within 24 hours".into());
         }
+        entry.initial.crs.ends_in_time(now)?;
         initial.push(validate(entry.initial, &site)?);
         let (geo, identity) = identity_rules(&site, sites.len())?;
         nginx.push_str(&geo);

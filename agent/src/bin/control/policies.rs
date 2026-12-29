@@ -1,5 +1,5 @@
 use super::*;
-use mirsox_agent::{Policy, Site, snapshot, validate};
+use mirsox_agent::{Policy, Site, inspection::Inspection, snapshot, validate};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,18 +25,28 @@ pub async fn get_site(State(app): State<App>, Path(id): Path<String>) -> Api {
         .await?;
     let revision: i64 = row.get(0);
     let policy = normalize(row.get(1), site)?;
-    let stats: redis::RedisResult<(Option<i64>, Option<i64>)> = redis::pipe()
+    let stats: redis::RedisResult<(Option<i64>, Option<i64>, Option<String>)> = redis::pipe()
         .get(format!("waf:v1:{id}:applied"))
         .cmd("ZCOUNT")
         .arg(format!("waf:v1:{id}:active"))
         .arg(bans::seconds())
         .arg("+inf")
+        .get("waf:v1:system:exceptions")
         .query_async(&mut app.0.cache.clone())
         .await;
-    let (agent_revision, active_bans) = stats.unwrap_or_default();
+    let (agent_revision, active_bans, exceptions) = stats.unwrap_or_default();
     Ok(Json(
-        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans}),
+        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans,"exceptions":exception_state(exceptions, &id)}),
     ))
+}
+
+// What nginx confirmed through the agent. Without a recent report, nothing is confirmed.
+fn exception_state(report: Option<String>, site: &str) -> Value {
+    let report: Value = report
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let state = report["sites"][site].as_str().unwrap_or("unknown");
+    json!({"state":state,"unknown_rules":report["unknown_rules"]})
 }
 
 pub async fn history(State(app): State<App>, Path(id): Path<String>) -> Api {
@@ -152,6 +162,11 @@ pub async fn update(
             "Under Attack mode must expire within 24 hours",
         ));
     }
+    data.policy
+        .crs
+        .ends_in_time(now())
+        .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    let exceptions = data.policy.crs.exceptions.clone();
     let policy = validate(data.policy, app.site(&id)?)
         .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     // Finish publication even if the HTTP client goes away.
@@ -162,10 +177,17 @@ pub async fn update(
         let tx = db.transaction().await?;
         tx.query_one("SELECT pg_advisory_xact_lock(29240)", &[])
             .await?;
-        let rev: i64 = tx
-            .query_one("SELECT max(revision) FROM revisions WHERE site=$1", &[&id])
-            .await?
-            .get(0);
+        let row = tx
+            .query_one(
+                "SELECT revision,policy->'crs' FROM revisions WHERE site=$1 ORDER BY revision DESC LIMIT 1",
+                &[&id],
+            )
+            .await?;
+        let rev: i64 = row.get(0);
+        let former: Inspection = row
+            .get::<_, Option<Value>>(1)
+            .and_then(|crs| serde_json::from_value(crs).ok())
+            .unwrap_or_default();
         if rev != data.expected_revision {
             return Err(Error(
                 StatusCode::CONFLICT,
@@ -183,6 +205,20 @@ pub async fn update(
             &[&id, &format!("Revision {next}"), &data.note, &actor],
         )
         .await?;
+        // An exception reduces protection, so each one gets an entry of its own.
+        let changes = [
+            ("CRS exception added", &exceptions, &former.exceptions),
+            ("CRS exception removed", &former.exceptions, &exceptions),
+        ];
+        for (operation, these, those) in changes {
+            for exception in these.iter().filter(|e| !those.contains(e)) {
+                tx.execute(
+                    "INSERT INTO audit(site,operation,subject,detail,actor) VALUES($1,$2,$3,$4,$5)",
+                    &[&id, &operation, &format!("Rule {}", exception.rule), &exception.describe(), &actor],
+                )
+                .await?;
+            }
+        }
         if let Err(error) = tx.commit().await {
             // The commit can succeed even if its reply was lost.
             app.0.republish.notify_one();
