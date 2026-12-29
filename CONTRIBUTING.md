@@ -60,6 +60,8 @@ uv run --frozen python demo/verify.py
 | `verify_accounts.py` | Accounts, roles, MFA and sessions |
 | `verify_access.py` | Owner enrollment, metrics credential, account activity, console hostnames and recovery |
 | `verify_buffer.py` | Event buffering while the database is down |
+| `verify_exceptions.py` | CRS exceptions: scope, conflicting hosts, refused input, reloads and end dates |
+| `verify_rules.py` | Refused or damaged CRS rules, and exceptions after each restart |
 | `verify_telemetry.py` | Lost events, warnings, Redis monitoring, health checks and private data in logs and backups |
 | `verify_privileges.py` | Database and Redis permissions, signed policies |
 | `verify_recovery.py` | Backup and restore |
