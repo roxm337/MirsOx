@@ -20,7 +20,11 @@ wanted() {
 use() {
     if [ "$1" != none ] && [ ! -d "$folder/$1" ]; then
         rm -rf "$folder/draft"
-        cp -R "$shared/$1" "$folder/draft" 2>/dev/null || return 1
+        # The agent can remove a folder during the copy. A damaged one can name another
+        # version, which nginx would then report for ever.
+        cp -R "$shared/$1" "$folder/draft" 2>/dev/null &&
+            diff -r "$shared/$1" "$folder/draft" > /dev/null 2>&1 &&
+            grep -qs "default $1;" "$folder/draft/version.inc" || return 1
         unknown=
         # shellcheck disable=SC2013
         for id in $(sed -n 's/.*ruleRemoveTargetById=\([0-9]*\).*/\1/p' "$folder"/draft/*.conf 2>/dev/null | sort -u); do
@@ -54,37 +58,56 @@ start() {
     active=$candidate
 }
 
+refused() {
+    curl -s -o /dev/null --max-time 1 --unix-socket /run/waf/agent.sock -X POST \
+        -H "X-Waf-Rules: $1" http://agent/internal/v1/refused
+}
+
 follow() {
-    changed=0 failed='' again=0
+    changed=0 failed='' again=0 shown='' good=''
+    # If this loop was interrupted, the link can name a version that nginx never tested.
+    read -r good 2>/dev/null < "$state"
+    [ -n "$good" ] && [ -d "$folder/$good" ] && use "$good"
+    active=$(readlink "$folder/active") good=$active
     while sleep 1; do
         wanted || continue
         wait=$pause
         if [ "$version" = "$active" ]; then
-            # nginx can refuse a reload that passed the test, such as when the name of an
-            # origin stops resolving in between. It then still reports the former version.
             running=
             read -r running 2>/dev/null < "$state"
-            [ -n "$running" ] && [ "$running" != "$active" ] || continue
+            [ -n "$running" ] || continue
+            if [ "$running" = "$active" ]; then
+                [ "$shown" = "$active" ] || { clean "$active"; echo "CRS exceptions $active loaded"; }
+                shown=$active good=$active
+                continue
+            fi
+            # nginx can refuse a reload that passed the test, such as when the name of an
+            # origin stops resolving in between. It then still reports the former version.
             wait=$retry
         fi
         now=$(date +%s)
         [ $((now - changed)) -ge $wait ] || continue
         [ "$version" != "$failed" ] || [ "$now" -ge "$again" ] || continue
+        if [ "$version" = "$active" ] && [ "$changed" != 0 ]; then
+            echo "nginx did not load CRS exceptions $version. The former ones still apply" >&2
+            refused "$version"
+        fi
         changed=$now
         if use "$version" && accepted && nginx -s reload 2>/dev/null; then
             active=$version failed=
-            clean "$active"
-            echo "CRS exceptions $active loaded"
         else
-            use "$active"
-            [ "$version" = "$active" ] || rm -rf "${folder:?}/$version"
+            use "$good" && active=$good
+            [ "$version" = "$good" ] || rm -rf "${folder:?}/$version"
             failed=$version again=$((now + retry))
             echo "nginx refused CRS exceptions $version. The former ones still apply" >&2
-            curl -s -o /dev/null --max-time 1 --unix-socket /run/waf/agent.sock -X POST \
-                -H "X-Waf-Rules: $version" http://agent/internal/v1/refused
+            refused "$version"
         fi
     done
 }
 
 start
-follow < /dev/null &
+# Start again if anything ends the loop. Without it, changes would wait for a restart.
+while :; do
+    (follow)
+    sleep 1
+done < /dev/null &
