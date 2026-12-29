@@ -96,6 +96,8 @@ services:
       - state:/state
       - policy_trust:/policy-trust
       - ./control/static:/assets:ro
+      # A folder, so that a replaced token takes effect without a restart.
+      - ./.runtime/metrics:/run/metrics:ro
       - event_buffer:/buffer:ro
       - geo_cache:/geo-cache
       - intel:/run/intel:ro
@@ -104,6 +106,7 @@ services:
       cache: {condition: service_healthy}
     environment:
       WAF_SHARED_TOKENS: "${WAF_SHARED_TOKENS:-1}"
+      WAF_CONSOLE_HOSTS: "${WAF_CONSOLE_HOSTS:-}"
       WAF_REPORT_WEBHOOK: "${WAF_REPORT_WEBHOOK:-}"
       WAF_ALERT_WEBHOOK: "${WAF_ALERT_WEBHOOK:-}"
       WAF_DBIP_UPDATES: ${WAF_DBIP_UPDATES:-1}

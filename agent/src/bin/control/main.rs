@@ -37,11 +37,11 @@ struct Services {
     config: Deployment,
     pool: Pool,
     enforcement: Pool,
+    sessions: Pool,
+    hosts: Vec<String>,
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
-    shared: bool,
-    admin: String,
-    viewer: String,
+    shared: Option<accounts::Shared>,
     feeds: feeds::Status,
     intel: reqwest::Client,
     report_hook: Option<monitoring::Hook>,
@@ -71,6 +71,9 @@ const BUSY: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "Too many concurrent 
 const READERS: usize = 6;
 const VIEWERS: usize = 4;
 const WRITERS: usize = 2;
+// Every request from a named account looks up its session first. These connections
+// serve nothing else, so slow reads cannot hold up sign-ins, bans or publication.
+const SESSIONS: usize = 2;
 const WAIT: Duration = Duration::from_secs(3);
 
 impl IntoResponse for Error {
@@ -101,6 +104,9 @@ impl App {
     async fn enforcement(&self) -> Api<deadpool_postgres::Object> {
         self.0.enforcement.get().await.map_err(|_| STORAGE)
     }
+    async fn sessions(&self) -> Api<deadpool_postgres::Object> {
+        self.0.sessions.get().await.map_err(|_| STORAGE)
+    }
     fn site(&self, id: &str) -> Api<&mirsox_agent::Site> {
         self.0
             .config
@@ -116,6 +122,33 @@ impl App {
         Ok(Json(Value::Array(rows.iter().map(|r| r.get(0)).collect())))
     }
 }
+// Browsers send the name in the address bar as Host. Refusing every other name stops a
+// hostile page from pointing its own domain at this listener (DNS rebinding).
+fn console_hosts(extra: &str) -> Result<Vec<String>, &'static str> {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let mut hosts = vec!["127.0.0.1".to_owned(), "localhost".to_owned()];
+    for name in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if name.len() > 253 || !name.split('.').all(label) {
+            return Err(
+                "WAF_CONSOLE_HOSTS takes lowercase hostnames separated by commas, without a scheme, port or wildcard",
+            );
+        }
+        hosts.push(name.to_owned());
+    }
+    Ok(hosts)
+}
+fn allowed_host(hosts: &[String], header: &str) -> bool {
+    let (name, port) = header
+        .split_once(':')
+        .map_or((header, None), |(h, p)| (h, Some(p)));
+    hosts.iter().any(|h| h == name) && port.is_none_or(|p| p.parse::<u16>().is_ok())
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -129,11 +162,7 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let (name, port) = host
-        .split_once(':')
-        .map_or((host, None), |(h, p)| (h, Some(p)));
-    if !matches!(name, "127.0.0.1" | "localhost") || port.is_some_and(|s| s.parse::<u16>().is_err())
-    {
+    if !allowed_host(&app.0.hosts, host) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let mut slot = None;
@@ -143,6 +172,9 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         .get::<axum::extract::OriginalUri>()
         .map_or(req.uri(), |u| &u.0)
         .path();
+    // These routes use no read connection. Waiting for one would block console sign-ins
+    // and leave a session open after its owner tried to sign out.
+    let reads = !matches!(path, "/v1/session" | "/v1/sites");
     if path != "/" && !path.starts_with("/assets/") && path != "/v1/login" {
         let supplied = req
             .headers()
@@ -160,7 +192,7 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
         }
         actor = identity.name.clone();
         req.extensions_mut().insert(identity);
-        if !operator {
+        if !operator && reads {
             match tokio::time::timeout(WAIT, app.0.viewers.clone().acquire_owned()).await {
                 Ok(Ok(permit)) => slot = Some(permit),
                 _ => return BUSY.into_response(),
@@ -219,7 +251,7 @@ fn routes(app: App) -> Router {
         .route("/assets/{file}", get(asset))
         .route(
             "/v1/login",
-            get(|State(app): State<App>| async move { Json(json!({"shared":app.0.shared})) })
+            get(|State(app): State<App>| async move { Json(json!({"shared":app.0.shared.is_some()})) })
                 .post(accounts::login)
                 .layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
@@ -227,6 +259,7 @@ fn routes(app: App) -> Router {
             "/v1/session",
             get(accounts::session).delete(accounts::logout),
         )
+        .route("/v1/access", get(accounts::activity))
         .route("/v1/sites", get(accounts::sites))
         .route("/v1/databases", get(dbip::status))
         .route("/v1/resources", get(resources::status))
@@ -269,19 +302,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("account") {
         return accounts::cli().await;
     }
-    let token = |name: &str| -> io::Result<String> {
-        let raw = fs::read_to_string(format!("/run/secrets/{name}_token"))?;
-        let value = raw.trim();
-        if value.len() < 32 || !value.is_ascii() {
-            return Err(io::Error::other("Invalid management token"));
-        }
-        Ok(format!("Bearer {value}"))
-    };
-    let admin = token("admin")?;
-    let viewer = token("viewer")?;
-    if admin == viewer {
-        return Err("Management tokens must differ".into());
-    }
+    let shared = std::env::var("WAF_SHARED_TOKENS")
+        .map_or(true, |v| v == "1")
+        .then(accounts::Shared::load)
+        .transpose()?;
+    accounts::check_metrics_token(shared.as_ref())?;
+    let hosts = console_hosts(&std::env::var("WAF_CONSOLE_HOSTS").unwrap_or_default())?;
     let config = deployment()?;
     let connect = |config, size| {
         Pool::builder(Manager::new(config, NoTls))
@@ -294,6 +320,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     reads.options("-c statement_timeout=10000");
     let pool = connect(reads, READERS)?;
     let enforcement = connect(database("waf_control")?, WRITERS)?;
+    let mut accounts = database("waf_control")?;
+    accounts.options("-c statement_timeout=3000");
+    let sessions = connect(accounts, SESSIONS)?;
     let cache = mirsox_agent::cache("control")?
         .get_connection_manager_with_config(
             redis::aio::ConnectionManagerConfig::new()
@@ -314,11 +343,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config,
         pool,
         enforcement,
+        sessions,
+        hosts,
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
-        shared: std::env::var("WAF_SHARED_TOKENS").map_or(true, |v| v == "1"),
-        admin,
-        viewer,
+        shared,
         feeds: feeds::start()?,
         publication: Mutex::new(()),
         republish: Notify::new(),
@@ -338,4 +367,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
     axum::serve(listener, routes(app)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn console_accepts_only_listed_hosts() {
+        let hosts = console_hosts("").unwrap();
+        for ok in ["localhost", "127.0.0.1:18090"] {
+            assert!(allowed_host(&hosts, ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "waf.example.internal",
+            "localhost.evil.test",
+            "[::1]:18090",
+            "localhost:x",
+        ] {
+            assert!(!allowed_host(&hosts, bad), "{bad}");
+        }
+        let hosts = console_hosts(" waf.example.internal, control,").unwrap();
+        for ok in [
+            "localhost:8000",
+            "waf.example.internal",
+            "waf.example.internal:8443",
+            "control:8000",
+        ] {
+            assert!(allowed_host(&hosts, ok), "{ok}");
+        }
+        for bad in [
+            "a.waf.example.internal",
+            "example.internal",
+            "waf.example.internal.",
+        ] {
+            assert!(!allowed_host(&hosts, bad), "{bad}");
+        }
+        for bad in [
+            "*",
+            "*.example.internal",
+            "https://waf.test",
+            "waf.test:8443",
+            "WAF.test",
+            "a..b",
+            "-a.test",
+            "a b",
+        ] {
+            assert!(console_hosts(bad).is_err(), "{bad}");
+        }
+    }
 }

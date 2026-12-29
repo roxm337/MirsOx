@@ -50,6 +50,7 @@ let snapshot,
   history = [],
   offset = 0,
   closed = false,
+  accountLog = false,
   serial = 0,
   loading = false,
   dirty = false,
@@ -176,6 +177,9 @@ function navigation() {
       policies: `<button id="versions">${icon("audit")}Revision history</button>`,
       feeds: `${operator ? '<button id="lookupIP">IP lookup</button>' : ""}<button data-page="policies">${operator ? "Edit" : "View"} filters</button>`,
       health: '<button data-page="events">Explore traffic</button>',
+      audit: session.activity
+        ? `<select id="auditView" aria-label="Audit log">${options({ site: "Site changes", accounts: "Account activity" }, accountLog ? "accounts" : "site")}</select>`
+        : "",
     }[page] || "";
 }
 function go(key, nextFilters = {}, changeSite = false) {
@@ -198,7 +202,7 @@ function go(key, nextFilters = {}, changeSite = false) {
   records = [];
   history = [];
   offset = 0;
-  closed = false;
+  closed = accountLog = false;
   $("drawer").close();
   window.scrollTo(0, 0);
   showMenu(false);
@@ -256,6 +260,7 @@ function explorer(data) {
 function incidentForm(e) {
   return `<form class="stack" id="triage" data-id="${h(e.request_id)}">
  <h3>${e.state ? "Incident review" : "Open an incident"}</h3>
+ <input type="hidden" name="expected_revision" value="${h(e.incident_revision || 0)}">
  <label>Status<select name="state">${options({ open: "Open", reviewing: "In review", resolved: "Resolved" }, e.state)}</select></label>
  <label>Investigation notes<textarea maxlength="500" name="note" placeholder="What happened? Do not include secrets.">${h(e.note)}</textarea></label>
  <button class="primary">${e.state ? "Save incident" : "Create incident"}</button></form>`;
@@ -456,6 +461,26 @@ function audit(rows) {
            ),
        )
      : empty("audit", "No operator changes recorded yet.")
+ }</section>${pagination(rows.length > 50, history.length)}`;
+}
+function accountActivity(rows) {
+  const detail = (e) =>
+    e.latest
+      ? `${e.detail} · ${num(e.attempts)} ${e.attempts === 1 ? "attempt" : "attempts"}, latest ${stamp(e.latest)}`
+      : e.detail || "—";
+  return `<section class="card tableCard"><div class="bar"><h2>Account activity</h2><small>All sites · 90-day retention</small></div>
+ ${
+   rows.length
+     ? table(
+         ["Time", "Account", "Event", "Details"],
+         rows
+           .slice(0, 50)
+           .map(
+             (e) =>
+               `<tr><td>${stamp(e.at)}</td><td>${h(e.account || "Unknown")}</td><td>${h(e.operation)}</td><td class="wrap">${h(detail(e))}</td></tr>`,
+           ),
+       )
+     : empty("audit", "No sign-ins or account changes recorded yet.")
  }</section>${pagination(rows.length > 50, history.length)}`;
 }
 function feedList(data) {
@@ -1303,10 +1328,10 @@ function pageRequest() {
       return api(path(`/incidents?resolved=${closed}&offset=${offset}`));
     case "bans":
       return api(path("/bans?offset=" + offset));
-    case "audit":
-      return api(
-        path("/audit" + (history.length ? "?before=" + history.at(-1) : "")),
-      );
+    case "audit": {
+      const older = history.length ? "?before=" + history.at(-1) : "";
+      return api(accountLog ? "access" + older : path("/audit" + older));
+    }
     case "health":
       return Promise.all([
         api("feeds"),
@@ -1474,7 +1499,7 @@ async function refresh(background = false) {
         view.innerHTML = health(o, s, data);
         break;
       case "audit":
-        view.innerHTML = audit(records);
+        view.innerHTML = accountLog ? accountActivity(records) : audit(records);
         break;
     }
   } catch (err) {
@@ -1562,7 +1587,8 @@ function loginMode() {
   const named = $("loginMode").value === "account";
   $("accountFields").hidden = !named;
   $("tokenFields").hidden = $("token").disabled = named;
-  $("login").querySelector("details").hidden = named;
+  $("tokenHelp").hidden = named;
+  $("enrollHelp").hidden = !named;
   for (const id of ["username", "password", "code"]) $(id).disabled = !named;
   $("loginError").textContent = $("password").value = $("code").value = $("token").value = "";
 }
@@ -1621,6 +1647,11 @@ $("app").addEventListener("change", (e) => {
       "reports",
       e.target.value ? { archive: e.target.value.slice(1) } : {},
     );
+  if (e.target.id === "auditView") {
+    accountLog = e.target.value === "accounts";
+    history = [];
+    refresh();
+  }
   if (e.target.id === "queue") {
     closed = e.target.value === "closed";
     offset = 0;
@@ -1685,9 +1716,13 @@ document.addEventListener("submit", (event) => {
         await save(
           "/incidents/" + f.dataset.id,
           "PUT",
-          data,
+          { ...data, expected_revision: Number(data.expected_revision) },
           "Incident saved.",
-        );
+        ).catch((err) => {
+          // Reload the list behind the drawer, so that reopening shows the saved version.
+          refresh();
+          throw err;
+        });
         break;
       case "ban":
         await save(

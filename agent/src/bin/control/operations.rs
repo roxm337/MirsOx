@@ -28,7 +28,7 @@ impl Filters {
             _ => Err(INVALID),
         }
     }
-    fn cursor(&self) -> Api<i64> {
+    pub(super) fn cursor(&self) -> Api<i64> {
         let cursor = self.before.unwrap_or(i64::MAX);
         if cursor < 1 {
             return Err(INVALID);
@@ -186,7 +186,7 @@ pub async fn cases(
     Query(f): Query<Filters>,
 ) -> Api {
     app.site(&id)?;
-    app.list("SELECT row_to_json(c) FROM (SELECT i.request_id,i.updated,i.note,i.state,e.at,e.action,e.reason,e.route,
+    app.list("SELECT row_to_json(c) FROM (SELECT i.request_id,i.updated,i.note,i.state,i.revision AS incident_revision,e.at,e.action,e.reason,e.route,
         e.client,e.status,e.method,e.ms,e.crs,e.rule_id,e.bot_source,e.risk FROM investigations i LEFT JOIN traffic e ON i.site=e.site AND i.request_id=e.request_id
         WHERE i.site=$1 AND (i.state='resolved')=$2 ORDER BY i.updated DESC,i.request_id LIMIT 51 OFFSET $3) c",
         &[&id,&f.resolved,&i64::from(f.offset)]).await
@@ -198,6 +198,8 @@ pub struct Triage {
     state: String,
     #[serde(default)]
     note: String,
+    /// The `incident_revision` this edit started from, or 0 to open a new incident.
+    expected_revision: Option<i64>,
 }
 pub async fn triage(
     State(app): State<App>,
@@ -207,6 +209,7 @@ pub async fn triage(
     app.site(&id)?;
     if !matches!(t.state.as_str(), "open" | "reviewing" | "resolved")
         || t.note.chars().count() > 500
+        || t.expected_revision.is_some_and(|r| r < 0)
     {
         return Err(INVALID);
     }
@@ -223,15 +226,28 @@ pub async fn triage(
     {
         return Err(Error(StatusCode::NOT_FOUND, "Unknown event"));
     }
-    tx.execute("INSERT INTO investigations(site,request_id,state,note) VALUES($1,$2,$3,$4)
-        ON CONFLICT(site,request_id) DO UPDATE SET state=excluded.state,note=excluded.note,updated=now()",&[&id,&req,&t.state,&t.note]).await?;
+    let revision = tx
+        .query_opt(
+            "INSERT INTO investigations(site,request_id,state,note) VALUES($1,$2,$3,$4)
+        ON CONFLICT(site,request_id) DO UPDATE SET state=excluded.state,note=excluded.note,
+            updated=now(),revision=investigations.revision+1
+        WHERE $5::bigint IS NULL OR investigations.revision=$5 RETURNING revision",
+            &[&id, &req, &t.state, &t.note, &t.expected_revision],
+        )
+        .await?
+        .map(|row| row.get::<_, i64>(0))
+        .filter(|new| t.expected_revision.is_none_or(|old| *new == old + 1))
+        .ok_or(Error(
+            StatusCode::CONFLICT,
+            "Incident changed. Copy your note, then reopen the incident to see the latest version.",
+        ))?;
     tx.execute(
         "INSERT INTO audit(site,operation,subject,detail,actor) VALUES($1,'Incident updated',$2,$3,$4)",
         &[&id, &req, &t.state, &accounts::actor()],
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"state":t.state})))
+    Ok(Json(json!({"state":t.state,"incident_revision":revision})))
 }
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
