@@ -555,9 +555,8 @@ def init(args):
         print(
             "Keep .runtime private and back it up. It holds the keys of this installation"
         )
-        print(
-            "Next: docker compose build agent, then ./mirsox certificate and ./mirsox check"
-        )
+        build = "" if release() else "docker compose build agent, then "
+        print(f"Next: {build}./mirsox certificate and ./mirsox check")
 
 
 # check
@@ -626,14 +625,25 @@ def trusted(cert):
         return openssl("verify", "-untrusted", file.name, file.name) is not None
 
 
+def download(name):
+    """A release downloads what it names. A copy from git builds its own image."""
+    if run("docker", "image", "inspect", name, check=False).returncode == 0:
+        return
+    if not release():
+        raise Problem("The image is missing. Run docker compose build agent")
+    print(f"Downloading {name.partition('@')[0]}", flush=True)
+    run("docker", "pull", "--quiet", name)
+
+
 def inventory(file=SITES):
     """Let bootstrap read a site file, without a network and without writing."""
     if not re.search(r"^\s*\[\[sites\]\]", file.read_text(), re.MULTILINE):
         raise Problem(
             "config/sites.toml has no site yet. Remove the comment signs there"
         )
+    download(image("bootstrap"))
     result = run(
-        *("docker", "run", "--rm", "--network", "none", "-w", "/"),
+        *("docker", "run", "--rm", "--pull", "never", "--network", "none", "-w", "/"),
         *("-v", f"{file}:/config/sites.toml:ro", "-v", f"{ROOT / 'geoip'}:/geoip:ro"),
         *(image("bootstrap"), "bootstrap", "inventory", "/config/sites.toml"),
         check=False,
@@ -681,15 +691,9 @@ def own_ports():
 
 
 def images():
-    """A release downloads what it names. A copy from git builds its own image."""
     known = release()
     for name in known["images"] if known else [image("agent")]:
-        if run("docker", "image", "inspect", name, check=False).returncode == 0:
-            continue
-        if not known:
-            raise Problem("The image is missing. Run docker compose build agent")
-        print(f"Downloading {name.partition('@')[0]}")
-        run("docker", "pull", "--quiet", name)
+        download(name)
 
 
 def check_host(report):

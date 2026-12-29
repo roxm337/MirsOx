@@ -505,6 +505,29 @@ class Updates(unittest.TestCase):
         self.assertIn("signature is not valid", host.run("update", options=options))
         self.whole(host, self.OLD)
 
+    def test_a_missing_image_is_downloaded_only_in_a_release(self):
+        host = self.installed()
+        host.write("ours")
+        host.command.SITES.write_text("[[sites]]\n")
+        command = load(host.root)
+        command.image = lambda service: "registry.example/mirsox@sha256:1"
+        calls = []
+
+        def run(*args, **options):
+            calls.append(args[:3])
+            missing = args[1:3] == ("image", "inspect")
+            return SimpleNamespace(returncode=int(missing), stdout="{}", stderr="")
+
+        command.run = run
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            command.inventory(command.SITES)
+        self.assertIn("Downloading registry.example/mirsox\n", output.getvalue())
+        self.assertEqual([call[1] for call in calls], ["image", "pull", "run"])
+        (host.root / "release.json").unlink()
+        with self.assertRaisesRegex(command.Problem, "docker compose build agent"):
+            command.inventory(command.SITES)
+
     def test_versions_in_order(self):
         order = self.installed().command.order
         names = ["0.2.0-rc.1", "0.2.0", "0.2.1", "0.10.0-rc.1", "0.10.0", "1.0.0"]

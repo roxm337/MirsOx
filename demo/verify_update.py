@@ -80,9 +80,11 @@ def move(server, archive, folder):
     server.root = folder / "mirsox-0.9.0"
     server.mirsox("init", "--from", str(former))
     cert, key = issue(server.files, "real", HOST)
-    server.mirsox("certificate", "shop", "--cert", str(cert), "--key", str(key))
-    output = server.mirsox("up")
+    # The first command that needs the image downloads it, and says so.
+    install = ("certificate", "shop", "--cert", str(cert), "--key", str(key))
+    output = server.mirsox(*install)
     assert "Downloading localhost" in output, output
+    server.mirsox("up")
     server.tls = server.port("gateway", 8443)
     assert server.visit()[0] == 200 and server.visit("/private")[0] == 403
     server.api("session", shared, expect=401)
