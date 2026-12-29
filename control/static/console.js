@@ -778,6 +778,7 @@ function health(o, s, { feeds, resources, databases }) {
  <section class="card settings">${heading("Service status", "Based on the latest probes and heartbeats.")}
  ${check("Gateway", o.health?.ready && o.health.probing, "Last probe · " + stamp(o.health?.probe))}
  ${check("Rust agent", s.agent_revision === s.revision, "Active revision " + (s.agent_revision ?? "unknown") + " / desired " + s.revision)}
+ ${check("CRS exceptions", s.exceptions?.state === "applied", { applied: "Confirmed by the gateway", failed: "Refused by the gateway. The former ones still apply", pending: "Waiting for the gateway" }[s.exceptions?.state] || "No recent report")}
  ${check("Event collector", o.health?.collecting, "Last heartbeat · " + stamp(o.health?.beat))}
  ${check("Reputation feeds", active === rows.length && !rows.some((s) => s.error), rows.length ? active + " of " + rows.length + " loaded" + (rows.some((s) => s.error) ? " · Refresh delayed" : "") : "Downloads disabled")}</section>
  <section class="card settings">${heading("Site configuration", site.host)}
@@ -785,16 +786,112 @@ function health(o, s, { feeds, resources, databases }) {
  ${operator ? `<button id="editSite" data-revision="${s.profile?.revision || 0}" data-name="${h(s.profile?.name || "")}" data-team="${h(s.profile?.team || "")}">Edit site profile</button>` : ""}
  ${pair("CRS automatic bans", site.crs_bans ? site.crs_bans.threshold + " blocks / 15 min · " + site.crs_bans.seconds + "s to " + site.crs_bans.max_seconds + "s" : "Off · observation only")}
  ${session.all_sites === false ? "" : databaseStatus(databases)}
+ ${exceptionStatus(s)}
  ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
  ${pathMatching(site.paths)}${clientLimits(site.client_limits)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
  ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP") + " · " + (r.body_limit || site.body_limit || "1MiB") + " body")).join("")}
  <div class="row"><button data-page="policies">Review policies</button></div></section></div>`;
 }
-function revision(s) {
-  return s.agent_revision === s.revision
-    ? badge("ok", "Revision " + s.revision + " applied")
-    : badge("warning", "Waiting for revision " + s.revision);
+// The agent confirms a policy, and nginx itself confirms the CRS exceptions in it.
+function applied(s) {
+  return s.agent_revision === s.revision && s.exceptions?.state === "applied";
 }
+function revision(s) {
+  if (applied(s)) return badge("ok", "Revision " + s.revision + " applied");
+  if (s.agent_revision !== s.revision)
+    return badge("warning", "Waiting for revision " + s.revision);
+  return s.exceptions?.state === "failed"
+    ? badge("blocked", "Gateway refused the CRS exceptions")
+    : badge("warning", "Waiting for the gateway to load CRS exceptions");
+}
+function exceptionNotice(s) {
+  const list = s.policy.crs?.exceptions || [];
+  const now = Date.now() / 1000;
+  const lost = (s.exceptions?.unknown_rules || []).filter((id) =>
+    list.some((e) => e.rule === id && e.until > now),
+  );
+  return [
+    s.exceptions?.state === "failed" &&
+      "The gateway could not load the CRS exceptions of this policy. The former ones still apply.",
+    lost.length &&
+      "The installed CRS version has no rule " +
+        lost.join(", ") +
+        ". Review its exception.",
+  ].filter(Boolean);
+}
+function exceptionStatus(s) {
+  const now = Date.now() / 1000;
+  const ends = (s.policy.crs?.exceptions || [])
+    .map((e) => e.until)
+    .filter((t) => t > now);
+  return pair(
+    "CRS exceptions",
+    ends.length
+      ? num(ends.length) + " active · next ends " + stamp(Math.min(...ends) * 1000)
+      : "None",
+  );
+}
+function exceptionEditor(e) {
+  const month = Math.floor(Date.now() / 1000) + 30 * 86400;
+  const until = new Date((e?.until || month) * 1000).toISOString().slice(0, 19);
+  const ended = e && e.until * 1000 <= Date.now();
+  return `<article class="ruleRow exceptionRow">
+    <div class="bar">
+      <strong>Exception <span class="ruleNumber"></span>${ended ? " · Ended" : ""}</strong>
+      ${operator ? '<button type="button" data-exception="remove">Remove</button>' : ""}
+    </div>
+    <div class="ruleGrid">
+      <label>CRS rule<input type="number" name="exception_rule" min="911000" max="944999" required placeholder="942100" value="${h(e?.rule || "")}"></label>
+      <label>Path and below<input name="exception_path" required maxlength="200" placeholder="/api/comment" value="${h(e?.path || "")}"></label>
+      <label>Field<input name="exception_field" required maxlength="100" placeholder="comment or json.text" spellcheck="false" value="${h(e?.field || "")}"></label>
+      <label>Ends (UTC)<input type="datetime-local" step="1" name="exception_until" required value="${until}"></label>
+      <label>Owner<input name="exception_owner" required maxlength="80" value="${h(e?.owner || "")}"></label>
+      <label>Reason<input name="exception_reason" required maxlength="240" value="${h(e?.reason || "")}"></label>
+    </div>
+  </article>`;
+}
+function exceptionPanel(list = []) {
+  return `<section class="card settings rulePanel">
+ <div class="bar"><div><h2>CRS exceptions</h2><small id="exceptionCount"></small></div>
+ ${operator ? '<button type="button" data-exception="add" id="addException">Add exception</button>' : ""}</div>
+ <p>Stop one CRS rule from checking one field that it blocks by mistake. All other rules still check that field, but an attack that only this rule recognizes would pass there. Use <span class="mono">comment</span> for a form or query field, <span class="mono">json.text</span> for JSON and <span class="mono">json.items[].note</span> for the first 50 items of a list. An exception ends within 90 days.</p>
+ <div id="exceptionList">${list.map(exceptionEditor).join("")}</div>
+ </section>`;
+}
+function readExceptions() {
+  return Array.from(document.querySelectorAll(".exceptionRow"), (row) => {
+    const value = (key) =>
+      row.querySelector(`[name="exception_${key}"]`).value.trim();
+    return {
+      rule: Number(value("rule")),
+      path: value("path"),
+      field: value("field"),
+      until: Date.parse(value("until") + "Z") / 1000,
+      owner: value("owner"),
+      reason: value("reason"),
+    };
+  });
+}
+function exceptionSummary(e) {
+  if (!e) return "None";
+  const end = new Date(e.until * 1000).toISOString();
+  return [e.rule, e.field, e.path, "until " + end, "Owner " + e.owner, e.reason].join(" · ");
+}
+function syncExceptions() {
+  const count = $("exceptionList").children.length;
+  $("exceptionCount").textContent = count + " / 20";
+  if (operator) $("addException").disabled = count >= 20;
+}
+$("app").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-exception]");
+  if (!btn || !operator || busy) return;
+  if (btn.dataset.exception === "add") {
+    $("exceptionList").insertAdjacentHTML("beforeend", exceptionEditor());
+    $("exceptionList").lastElementChild.querySelector("input").focus();
+  } else btn.closest(".exceptionRow").remove();
+  dirty = true;
+  syncExceptions();
+});
 let crawlerOptions = {};
 function ruleEditor(r = {}) {
   const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -1016,13 +1113,17 @@ function policies(s) {
  ${operator ? '<button type="button" data-edit-rule="add" id="addRule">Add rule</button>' : ""}</div>
  <p>All conditions in a rule must match. Blocks take priority. Otherwise, the first matching rule applies.</p>
  <div id="ruleList">${(p.rules || []).map(ruleEditor).join("")}</div>
- </section></fieldset>
+ </section>
+ ${exceptionPanel(p.crs?.exceptions)}</fieldset>
  ${operator ? '<section class="bar card"><small>Publish creates a new revision. Previous versions are available in history.</small><div class="cluster"><button type="button" data-page="policies">Discard</button><button class="primary">Review changes</button></div></section>' : ""}
  </form>`;
 }
 function editedPolicy() {
   const p = structuredClone(snapshot.policy);
   p.rules = readRules();
+  const exceptions = readExceptions();
+  if (exceptions.length) p.crs = { exceptions };
+  else delete p.crs;
   const duration = $("attackDuration").value;
   const seconds = { short: 900, hour: 3600, extended: 14400 }[duration];
   const routes = Array.from(
@@ -1084,6 +1185,14 @@ function differences(old, p) {
       after = ruleSummary(p.rules?.[i]);
     if (before !== after)
       rows.push(pair("Rule " + (i + 1), before + " → " + after));
+  }
+  const former = old.crs?.exceptions || [],
+    next = p.crs?.exceptions || [];
+  for (let i = 0; i < Math.max(former.length, next.length); i++) {
+    const before = exceptionSummary(former[i]),
+      after = exceptionSummary(next[i]);
+    if (before !== after)
+      rows.push(pair("CRS exception " + (i + 1), before + " → " + after));
   }
   for (const [id, label] of Object.entries(labels)) {
     if (old.filters[id] !== p.filters[id])
@@ -1531,7 +1640,7 @@ async function refresh(background = false) {
     $("openCount").textContent = num(o.open);
     $("alerts").classList.toggle("pending", !!o.open);
     const ready =
-      o.health?.ready && o.health?.probing && s.agent_revision === s.revision;
+      o.health?.ready && o.health?.probing && applied(s);
     $("edgeStatus").innerHTML = badge(
       ready ? "ok" : "warning",
       ready ? "Protected" : "Check status",
@@ -1549,6 +1658,7 @@ async function refresh(background = false) {
       problems.push(
         "Gateway or policy readiness is unconfirmed. Review System health.",
       );
+    problems.push(...exceptionNotice(s));
     if (o.cutoff && ["overview", "events", "bots", "geography"].includes(page))
       problems.push(
         "Storage limit reached. This view includes only events after " +
@@ -1596,7 +1706,7 @@ async function refresh(background = false) {
         $("context").innerHTML = `
           <button data-page="incidents" class="${o.open ? "attention" : ""}">${icon("incidents")} ${num(o.open)} active ${o.open === 1 ? "incident" : "incidents"}</button>
           ${operator ? `<button data-page="bans">${icon("bans")} ${s.active_bans == null ? "Bans unavailable" : num(s.active_bans) + (s.active_bans === 1 ? " active ban" : " active bans")}</button>` : ""}
-          <button data-page="policies">${icon("policies")} Policy v${s.revision}${s.agent_revision === s.revision ? "" : " · Unconfirmed"}</button>`;
+          <button data-page="policies">${icon("policies")} Policy v${s.revision}${applied(s) ? "" : " · Unconfirmed"}</button>`;
         view.innerHTML = summary(o, routeName) + eventTable(records, true);
         connectChart();
         break;
@@ -1620,6 +1730,7 @@ async function refresh(background = false) {
         );
         view.innerHTML = policies(s);
         syncRuleButtons();
+        syncExceptions();
         break;
       case "bans":
         view.innerHTML = bans(records);
