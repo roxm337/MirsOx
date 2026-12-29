@@ -643,6 +643,19 @@ path = "/_waf_verify"
 status = 403
 by = "verification"
 
+[[case]]
+id = "verification-attack"
+class = "verification"
+method = "POST"
+path = "/_waf_verify"
+type = "application/x-www-form-urlencoded"
+body = "q=<script>alert(1)</script>"
+status = 403
+by = "crs"
+rules = [941100]
+# CRS records it, but this endpoint does not say which case it belongs to.
+logged = false
+
 # Limits. These run after the requests above, in this order.
 
 [[case]]

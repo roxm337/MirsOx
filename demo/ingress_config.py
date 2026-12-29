@@ -14,6 +14,10 @@ MARKER = re.compile(r"^# configuration file (/.+):$", re.MULTILINE)
 ESCAPES = {"t": "\t", "r": "\r", "n": "\n"}
 AGENT = "http://unix:/run/waf/agent.sock:"
 SETUP = ["/etc/modsecurity.d/setup.conf"]
+SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
+CLIENT = "$server_name:$client_network"
+# What a site gets if its inventory entry has no client_limits.
+LIMITS = {"requests_per_second": 40, "burst": 80, "connections": 80}
 RULES = ("modsecurity_rules", "modsecurity_rules_file", "modsecurity_rules_remote")
 # These can answer a request without the approved origin.
 LOCAL = "rewrite|try_files|root|alias|index|perl|js_content"
@@ -146,15 +150,24 @@ def nested(block):
             yield from nested(item.block)
 
 
-def controls(place, server, http):
+def server_line(origin):
+    """The upstream server that nginx must use for an origin."""
+    name, port = origin["service"], origin["port"]
+    if ":" in name:
+        return [f"[{name}]:{port}"]
+    follow = ["resolve", "max_fails=0"] if origin["resolve"] else []
+    return [f"{name}:{port}", *follow]
+
+
+def controls(place, server, http, zone="visitor"):
     levels = (place, server, http)
     found = set()
-    for check, name, zone in (
-        ("burst", "limit_req", "zone=visitor"),
+    for check, name, first in (
+        ("burst", "limit_req", "zone=" + zone),
         ("connections", "limit_conn", "connections"),
     ):
         dry = last(name + "_dry_run", *levels) == ["on"]
-        if (last(name, *levels) or [""])[0] == zone and not dry:
+        if (last(name, *levels) or [""])[0] == first and not dry:
             found.add(check)
     loaded = last("modsecurity_rules_file", *levels) == SETUP
     if last("modsecurity", *levels) == ["on"] and loaded:
@@ -191,19 +204,28 @@ class Comparison:
             self.findings.append({"site": site, "match": match, "problem": problem})
 
     def run(self):
-        for name, zone in (("limit_req", "visitor"), ("limit_conn", "connections")):
-            keys = [
-                item.args[0]
-                for item in every(self.http, name + "_zone")
-                if item.args[1].startswith(f"zone={zone}:")
-            ]
-            per_visitor = keys == ["$server_name:$binary_remote_addr"]
-            self.check("gateway", "http", name + "_zone", per_visitor)
+        zones = [i.args for i in every(self.http, "limit_conn_zone")]
+        shared = zones == [[CLIENT, "zone=connections:10m"]]
+        self.check("gateway", "http", "limit_conn_zone", shared)
+        # Sites with their own rate have their own zone.
+        rates = {"visitor": LIMITS["requests_per_second"]}
+        for site in self.manifest["sites"]:
+            limits = self.limits(site)
+            rates[limits["zone"]] = limits["requests_per_second"]
+        zones = [i.args for i in every(self.http, "limit_req_zone")]
+        expected = [[CLIENT, f"zone={z}:10m", f"rate={r}r/s"] for z, r in rates.items()]
+        shared = sorted(zones) == sorted(expected)
+        self.check("gateway", "http", "limit_req_zone", shared)
         agent = self.upstreams.get("waf_checks") == [["unix:/run/waf/agent.sock"]]
         self.check("gateway", "http", "agent_upstream", agent)
         self.rules("gateway", "http", self.http)
         remaining = list(every(self.http, "server"))
-        for listener in sorted({e["bind"] for e in self.manifest["listeners"]}):
+        used = {p.args[0] for s in remaining for p in every(s.block, "listen")}
+        listeners = self.manifest["listeners"]
+        # A host without IPv6 has no such listener. Once one server has it, all must.
+        extra = {e["bind"] for e in listeners if "requires" in e} & used
+        self.public = ["8443", *sorted(extra)]
+        for listener in sorted({e["bind"] for e in listeners if "requires" not in e}):
             default = listener == "8443"
             found = [
                 s
@@ -239,11 +261,17 @@ class Comparison:
             if match in found:
                 yield match, entry, found[match]
 
-    def rules(self, site, match, block):
-        """Any rule outside the image's own setup could weaken inspection."""
+    @staticmethod
+    def match(entry):
+        """A pattern as nginx reads it. The inventory keeps the quotes."""
+        return " ".join(word for word, _ in tokens(entry["match"] + " "))
+
+    def rules(self, site, match, block, declared=()):
+        """Any rule that is not declared could weaken inspection."""
         setup = ("modsecurity_rules_file", SETUP)
-        known = all(item[:2] == setup for item in block if item.name in RULES)
-        self.check(site, match, "undeclared_rules", known)
+        found = [i[:2] for i in block if i.name in RULES and i[:2] != setup]
+        expected = [("modsecurity_rules", [rule]) for rule in declared]
+        self.check(site, match, "undeclared_rules", found == expected)
 
     def listener(self, bind, server):
         declared = {
@@ -251,9 +279,12 @@ class Comparison:
             for e in self.manifest["listeners"]
             if e["bind"] == bind and "match" in e
         }
-        single = len(every(server, "listen")) == 1
-        self.check("gateway", bind, "extra_listener", single)
+        ssl = ["ssl", "default_server"]
+        expected = [[bind]] if declared else [[b, *ssl] for b in self.public]
+        listens = [item.args for item in every(server, "listen")]
+        self.check("gateway", bind, "extra_listener", listens == expected)
         if not declared:
+            self.protocols("gateway", bind, server)
             rejects = last("ssl_reject_handshake", server) == ["on"]
             self.check("gateway", bind, "handshake_accepted", rejects)
             answer = last("return", server) == ["421"] and not every(server, "if")
@@ -270,6 +301,17 @@ class Comparison:
             else:
                 self.answer("gateway", match, entry, place)
         self.check("gateway", bind, "forwarding_listener", not self.passes(server))
+
+    def protocols(self, site, match, server):
+        enabled = last("http2", server, self.http) == ["on"]
+        declared = "h2" in self.manifest["protocols"]
+        self.check(site, match, "protocols", enabled == declared)
+
+    @staticmethod
+    def limits(site):
+        limits = LIMITS | site.get("client_limits", {})
+        own = limits["requests_per_second"] != LIMITS["requests_per_second"]
+        return {**limits, "zone": "visitor" + ("_" + site["site"] if own else "")}
 
     def answer(self, site, match, entry, place):
         status = last("return", place) == [entry["action"]]
@@ -302,17 +344,23 @@ class Comparison:
     def site(self, site, server):
         name = site["site"]
         listens = [item.args for item in every(server, "listen")]
-        self.check(name, "server", "listener", listens == [["8443", "ssl"]])
+        expected = [[bind, "ssl"] for bind in self.public]
+        self.check(name, "server", "listener", listens == expected)
+        self.protocols(name, "server", server)
         self.check(name, "server", "server_target", not self.passes(server))
         answers = self.local(server, "return|error_page")
         self.check(name, "server", "server_answer", not answers)
         self.rules(name, "server", server)
         self.guard(site, server)
-        shared = {e["match"]: e for e in self.manifest["per_site"]}
-        routes = {e["match"]: e for e in site["locations"]}
+        shared = {self.match(e): e for e in self.manifest["per_site"]}
+        routes = {self.match(e): e for e in site["locations"]}
         self.check(name, "server", "overlapping_match", not shared.keys() & routes)
         for match, entry, place in self.places(name, server, shared | routes):
-            self.rules(name, match, place)
+            # The inspection limits must equal the size that the gateway accepts.
+            size = entry.get("body_limit")
+            limits = ("SecRequestBodyLimit", "SecRequestBodyNoFilesLimit")
+            lines = [f"{limit} {size}" for limit in limits if size]
+            self.rules(name, match, place, lines)
             strict = entry["action"] in ("forward", "policy_decision")
             inner = [i for i in nested(place) if strict or SENSITIVE.fullmatch(i.name)]
             self.check(name, match, "nested_control", not inner)
@@ -333,11 +381,17 @@ class Comparison:
                 }
                 cached = last("proxy_cache", place, server, self.http) or ["off"]
                 fresh = about.items() <= sent.items() and cached == ["off"]
+                # Without these, the agent and nginx could choose different routes.
+                paths = json.loads(sent.get("X-Waf-Paths", "null"))
+                fresh = fresh and paths == site.get("paths")
                 self.check(name, match, "check_request", fresh)
                 self.generation(name, match, place)
             elif entry["class"] == "verification":
                 target = last("proxy_pass", place) == [AGENT + "/internal/v1/verify"]
                 self.check(name, match, "verification_target", target)
+                pages = [" ".join(i.args) for i in every(place, "error_page")]
+                refused = pages == ["403 = @unverified"]
+                self.check(name, match, "error_handler", refused)
                 self.generation(name, match, place)
                 self.declared(name, match, entry, controls(place, server, self.http))
             elif entry["class"] == "error":
@@ -387,17 +441,34 @@ class Comparison:
 
     def forward(self, site, match, entry, place, server):
         name, origin = site["site"], site["origin"]
-        self.declared(name, match, entry, controls(place, server, self.http))
+        limits = self.limits(site)
+        found = controls(place, server, self.http, limits["zone"])
+        self.declared(name, match, entry, found)
+        # An absent control already has its own label.
+        burst = [f"zone={limits['zone']}", f"burst={limits['burst']}", "nodelay"]
+        if "burst" in found:
+            same = last("limit_req", place, server, self.http) == burst
+            self.check(name, match, "limit:burst", same)
+        if "connections" in found:
+            held = ["connections", str(limits["connections"])]
+            same = last("limit_conn", place, server, self.http) == held
+            self.check(name, match, "limit:connections", same)
+        body = last("client_max_body_size", place) == [str(entry["body_limit"])]
+        self.check(name, match, "limit:body", body)
         scheme = "https" if origin["tls"] else "http"
         upstream = "waf_origin_" + name
         target = [i.args for i in place if i.name.endswith("_pass")]
         self.check(name, match, "target", target == [[f"{scheme}://{upstream}"]])
-        servers = [[f"{origin['service']}:{origin['port']}"]]
+        servers = [server_line(origin)]
         self.check(name, match, "origin", self.upstreams.get(upstream) == servers)
         if origin["tls"]:
             verified = last("proxy_ssl_verify", place, server, self.http) == ["on"]
-            named = last("proxy_ssl_name", place) == [origin["service"]]
-            self.check(name, match, "origin_certificate", verified and named)
+            named = last("proxy_ssl_name", place) == [origin["tls_name"]]
+            system = origin["ca"] == "system"
+            bundle = SYSTEM_CA if system else "/certs/" + origin["ca"]
+            signed = last("proxy_ssl_trusted_certificate", place) == [bundle]
+            trusted = verified and named and signed
+            self.check(name, match, "origin_certificate", trusted)
         values = {i.args[0]: i.args[1] for i in every(place, "set")}
         self.check(name, match, "route", values.get("$route_id") == entry["route"])
         upgrade = "$ws" if entry["websocket_handshake"] else ""

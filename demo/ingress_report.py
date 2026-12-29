@@ -97,11 +97,16 @@ def reconcile(key, group, sites):
     check = edge.get("check")
     agent = int(check) if check and re.fullmatch("[0-9]{3}", check) else None
     forwarded = edge.get("upstream") not in (None, "", "-")
+    # The verification endpoint records only requests that CRS refuses.
+    refused = status == 403 and agent is None and not forwarded and edge.get("rules")
     issues = []
     if "duplicate" in group:
         issues.append("duplicate_record")
     if "verification" in group:
-        if origin or gateway or edge or "headers" not in group:
+        if refused:
+            issues.extend(missing(gateway, edge, origin))
+        recorded = (gateway or edge) and not refused
+        if origin or recorded or "headers" not in group:
             issues.append("unexpected_verification_records")
     else:
         issues.extend(missing(gateway, edge, origin))
@@ -131,7 +136,7 @@ def reconcile(key, group, sites):
         "route": route if route in routes else None,
         "status": status if isinstance(status, int) else None,
         "layer": layer(status, agent, "headers" in group, origin)
-        if "verification" not in group
+        if refused or "verification" not in group
         else "verification",
         "verification": "verification" in group,
         "gateway": bool(gateway),
@@ -283,7 +288,9 @@ def coverage(inventory, cases, results, rows):
     health = [e for e in inventory["listeners"] if "match" in e]
     for entry in inventory["listeners"]:
         if entry["class"] == "default_reject":
-            add("gateway", entry, total("handshake") + total("unknown-host"))
+            # These requests use IPv4. verify_routes.py covers the IPv6 listener.
+            hits = total("handshake") + total("unknown-host")
+            add("gateway", entry, 0 if "requires" in entry else hits)
         else:
             paths = {c["path"] for c in cases.values() if c["kind"] == "health"}
             hits = [p for p in paths if locate(health, p) is entry]
@@ -304,6 +311,13 @@ def coverage(inventory, cases, results, rows):
                 hits, delivered = sum(r["status"] != 400 for r in refused), 0
             elif entry["match"] == "@unavailable":
                 hits, delivered = sum(r["layer"] == "unavailable" for r in own), 0
+            elif entry["match"] == "@unverified":
+                refused = [
+                    results[key]["requests"]
+                    for key, case in mine.items()
+                    if case["class"] == "verification" and case["status"] == 403
+                ]
+                hits, delivered = sum(refused), 0
             else:
                 placed = [
                     results[key]
@@ -336,11 +350,22 @@ def judged(inventory, rows, cases, observed):
             failures.append(f"known false block {key} changed. Review its declaration")
         failures += [f"case {key}: {problem}" for problem in result["problems"]]
     undeclared = [row for group in owned.values() for row in group]
-    verifications = sum(row["verification"] for row in undeclared)
-    if verifications != sum(
-        case["count"] for case in cases.values() if case["by"] == ["verification"]
-    ):
-        failures.append(f"{verifications} verification records")
+    # This endpoint does not say which case a request belongs to. Compare the totals.
+    marked = Counter(row["layer"] for row in undeclared if row["verification"])
+    for by in ("verification", "crs"):
+        expected = sum(
+            case["count"]
+            for case in cases.values()
+            if case["class"] == "verification" and case["by"] == [by]
+        )
+        if marked[by] != expected:
+            failures.append(f"{marked[by]} verification records answered by {by}")
+    refusals = [c for c in cases.values() if c["class"] == "verification" and c["rules"]]
+    for row in undeclared:
+        named = any(set(case["rules"]) <= set(row["rules"]) for case in refusals)
+        if row["verification"] and row["layer"] == "crs" and not named:
+            failures.append("verification record with other CRS rules")
+    verifications = sum(marked.values())
     if len(undeclared) != verifications:
         failures.append(f"{len(undeclared) - verifications} undeclared requests")
     forwards = {
@@ -349,7 +374,10 @@ def judged(inventory, rows, cases, observed):
         for location in site["locations"]
         if location["action"] == "forward"
     }
+    optional = {e["bind"] for e in inventory["listeners"] if "requires" in e}
     for line in table:
+        if line["site"] == "gateway" and line["match"] in optional:
+            continue
         needed = (
             "deliveries" if (line["site"], line["match"]) in forwards else "requests"
         )

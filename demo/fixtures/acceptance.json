@@ -8,6 +8,13 @@
       "owner": "gateway"
     },
     {
+      "action": "reject_handshake_or_421",
+      "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
       "action": "check_generation",
       "bind": "127.0.0.1:8090",
       "class": "health",
@@ -59,7 +66,17 @@
       "class": "error",
       "match": "@unavailable",
       "owner": "gateway"
+    },
+    {
+      "action": "403",
+      "class": "error",
+      "match": "@unverified",
+      "owner": "gateway"
     }
+  ],
+  "protocols": [
+    "http/1.1",
+    "h2"
   ],
   "schema": 1,
   "sites": [
@@ -74,6 +91,7 @@
       "locations": [
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -88,6 +106,7 @@
         },
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -102,6 +121,7 @@
         },
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -117,6 +137,7 @@
       ],
       "origin": {
         "port": 8000,
+        "resolve": false,
         "service": "catalog",
         "tls": false
       },
@@ -134,6 +155,7 @@
       "locations": [
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -148,6 +170,7 @@
         },
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -162,6 +185,7 @@
         },
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -177,6 +201,7 @@
       ],
       "origin": {
         "port": 8000,
+        "resolve": false,
         "service": "forum",
         "tls": false
       },
@@ -194,6 +219,7 @@
       "locations": [
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -208,6 +234,7 @@
         },
         {
           "action": "forward",
+          "body_limit": 1048576,
           "checks": [
             "burst",
             "connections",
@@ -229,6 +256,7 @@
       ],
       "origin": {
         "port": 8000,
+        "resolve": false,
         "service": "catalog",
         "tls": false
       },
@@ -236,5 +264,5 @@
       "site": "docs"
     }
   ],
-  "sites_conf_sha256": "6d0f9218ffd82ebcb678823c479853bba23b3bed1c0aae332d3de620873674c6"
+  "sites_conf_sha256": "a5c2517412f78875e80131ab77b1d073c8a67ff7ee0865b0b0f53a92c77ab479"
 }

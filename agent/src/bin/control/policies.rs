@@ -54,14 +54,26 @@ pub async fn version(State(app): State<App>, Path((id, rev)): Path<(String, i64)
         .db()
         .await?
         .query_opt(
-            "SELECT to_json(created_at),policy FROM revisions WHERE site=$1 AND revision=$2",
+            "SELECT to_json(r.created_at),r.policy,(SELECT policy FROM revisions WHERE site=$1
+                ORDER BY revision DESC LIMIT 1) FROM revisions r WHERE r.site=$1 AND r.revision=$2",
             &[&id, &rev],
         )
         .await?
         .ok_or(Error(StatusCode::NOT_FOUND, "Unknown revision"))?;
-    Ok(Json(
-        json!({"revision":rev,"created_at":row.get::<_,Value>(0),"policy":normalize(row.get(1),site)?}),
-    ))
+    let stored: Value = row.get(1);
+    let parse = |data: Value| serde_json::from_value::<Policy>(data).map_err(|_| STORAGE);
+    let (mut policy, current) = (parse(stored.clone())?, parse(row.get(2))?);
+    // An older revision can come from before a route was added, renamed or removed.
+    let adapted = mirsox_agent::routes::adapt(&mut policy, site, &current.quotas)
+        .and_then(|changes| Ok((validate(policy, site)?, changes)));
+    let (policy, changes, restorable) = match adapted {
+        Ok((policy, changes)) => (policy, changes, true),
+        Err(reason) => (stored, vec![reason], false),
+    };
+    Ok(Json(json!({
+        "revision":rev,"created_at":row.get::<_,Value>(0),"policy":policy,
+        "route_changes":changes,"restorable":restorable
+    })))
 }
 
 // Hold the single publisher lock until the committed snapshot is on disk.

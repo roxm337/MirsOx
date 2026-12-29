@@ -39,7 +39,7 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 | GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat |
 | PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs. |
 | GET /revisions | Viewer | List the last 50 revision numbers and publication times |
-| GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration |
+| GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration, fitted to the current routes. `route_changes` lists the differences. If `restorable` is false, it gives the reason and `policy` is the stored text. |
 | PUT /profile | Operator | Set the display `name` and `team`. Send the current profile `revision`. Conflicting edits return 409. |
 | GET /overview | Viewer | Traffic aggregates for `window=15m`, `1h`, `24h` or `7d`. Use `compact=true` for status only. `gaps` lists periods with missing events as Unix seconds with a cause. |
 | GET /live | Viewer | Server-sent events with rolling ten-second totals and latest alert timestamps |

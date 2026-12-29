@@ -1050,6 +1050,9 @@ mod tests {
                 client_ip: None,
                 crs_bans: None,
                 geo: Default::default(),
+                paths: Default::default(),
+                body_limit: None,
+                client_limits: None,
             };
             batch.add(
                 packet,

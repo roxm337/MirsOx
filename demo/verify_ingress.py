@@ -100,6 +100,7 @@ class Matrix:
         self.context = ssl.create_default_context(cafile=str(authorities))
         self.port = int(compose("port", "gateway", "8443").split(":")[-1])
         self.observed = {}
+        self.refusals = set()
         self.peer = None
 
     def socket(self, name):
@@ -130,8 +131,9 @@ class Matrix:
     def exchange(self, conn, case):
         response = self.ask(conn, case)
         body = response.read()
-        # The rule engine answers with a page. A refused ticket has no body.
-        assert not (body and case["by"] == ["verification"]), case["id"]
+        if case["class"] == "verification" and response.status == 403:
+            headers = {k.lower() for k in response.headers} - {"date"}
+            self.refusals.add((body, *sorted(headers)))
         for name, value in case["returns"].items():
             assert response.getheader(name) == value, (case["id"], name)
         self.peer = response.getheader("Demo-Peer") or self.peer
@@ -278,6 +280,8 @@ class Matrix:
             self.observed.update({key: job.result() for key, job in single.items()})
             for group in groups:
                 self.observed.update(group.result())
+        # A visitor must not learn whether CRS or the agent refused a ticket.
+        assert len(self.refusals) == 1, "The refusals of a ticket differ"
 
     def named(self, kind):
         return [case for case in self.cases.values() if case["kind"] == kind]

@@ -13,7 +13,7 @@ Each site supports up to 64 ordered rules. All conditions on a rule must match. 
 | Condition | Behavior |
 | --- | --- |
 | Route and method | Exact configured route ID and original HTTP method |
-| Path prefix | Case-sensitive, decoded once, matching the path and its children on a segment boundary. For example, `/admin` matches `/admin/logs` and excludes `/administrator`. The agent receives the escaped path without the query over its private socket. |
+| Path prefix | Decoded once, matching the path and its children on a segment boundary. For example, `/admin` matches `/admin/logs` and excludes `/administrator`. A path can name a file, such as `/xmlrpc.php`. Letter case counts, and `/index.php/admin` is a different path, unless the site [says otherwise](sites.md#origins-that-serve-one-page-under-several-paths). Check that first if a block rule protects something. The agent receives the escaped path without the query over its private socket. |
 | Client IP | IPv4 or IPv6 CIDR checked against the resolved client address. The console converts a single address to a host prefix. |
 | User-Agent | Case-sensitive substring, up to 128 printable ASCII characters. This header alone cannot authorize an exception. |
 | Content-Type | An explicit media type such as `application/json`, ignoring case and parameters. |

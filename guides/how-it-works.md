@@ -18,13 +18,13 @@ flowchart LR
 
 ## Gateway
 
-The gateway terminates TLS, checks host and SNI, selects a fixed upstream and route, limits bursts and inspects bodies with ModSecurity and CRS.
+The gateway terminates TLS, checks host and SNI, selects a fixed upstream and route, limits bursts and inspects bodies with ModSecurity and CRS. CRS inspects a request before the agent checks bans and quotas. Only the [limits per client](sites.md#limits-per-client) come first.
 
 Each worker keeps up to 32 idle origin connections per site for up to four seconds and retires connections after 1,000 requests. Configure origins to keep idle connections open longer than that. If an origin closes a reused connection, nginx retries once. It never repeats a request such as POST after sending it.
 
-Requests with an encoded separator, dot segment, repeated slash, `#` or `;` in the path receive 400, because the gateway, rule engine and origin could read them differently. Add `path_parameters = true` to a `[[sites]]` entry only if the application needs `;` in paths. On servers that ignore the text after `;`, path rules and route limits can then be sidestepped.
+Requests with an encoded separator, dot segment, repeated slash, `#` or `;` in the path receive 400, because the gateway, rule engine and origin could read them differently. Add `path_parameters = true` to a `[[sites]]` entry only if the application needs `;` in paths. On servers that ignore the text after `;`, path rules and route limits can then be sidestepped. Letter case and front controllers can have the same effect. See [origins that serve one page under several paths](sites.md#origins-that-serve-one-page-under-several-paths).
 
-The gateway removes common client-address and identity headers, such as `X-Client-IP` and `Remote-User`, before forwarding. HTTPS origins use the configured service name for SNI and certificate verification.
+The gateway removes the client-address and identity headers of common proxies and sign-in services, such as `X-Client-IP`, `Remote-User`, `X-Forwarded-Email` and `X-Auth-Request-User`, before forwarding. The [full list](../gateway/forward.inc) names single headers. If your origin trusts another one, such as `X-Remote-Extra-*`, add it there. Signed tokens, such as `Cf-Access-Jwt-Assertion`, pass through, so the origin must check their signature. HTTPS origins must present a valid certificate for their [configured name](sites.md#origins).
 
 [nginx subrequest semantics](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) require the agent to use 403 internally for controlled denials. The gateway maps quota refusals to 429 with a retry delay and dependency failures to 503. An agent allow cannot override a CRS block.
 
@@ -38,7 +38,7 @@ Bans, recent CRS blocks and used challenge tickets stay on the `cache` server, s
 
 When the limits server reaches 128 MB, it drops the least recently used clients, which resets their quotas. Restarting it resets all quotas. Only routes with active risk scoring send the additional risk keys and arguments to Redis.
 
-IPv6 quotas group by /64. Quotas retain their keys across policy edits. A longer window cannot recover events that already expired.
+IPv6 quotas, bans and burst limits group by /64. Quotas retain their keys across policy edits. A longer window cannot recover events that already expired.
 
 ## Control service
 

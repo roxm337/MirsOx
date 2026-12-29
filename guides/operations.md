@@ -8,8 +8,11 @@ When changing the gateway template, upgrading from the Python services or editin
 
 ```sh
 docker compose build agent
+docker compose run --rm --no-deps bootstrap bootstrap plan
 docker compose up -d --no-build --force-recreate --wait
 ```
+
+The second command checks the site file against the stored policies and changes nothing. Stop there if it reports an error, because the last command stops the gateway before the bootstrap job runs. See [changing routes](sites.md#change-routes-on-a-live-site).
 
 Services restart after a crash. They also come back after a reboot if Docker starts with the host. A service you stop with `docker compose stop` stays stopped.
 
@@ -168,6 +171,27 @@ histogram_quantile(0.95, rate(waf_stage_duration_seconds_bucket{stage="authoriza
 The buckets end at 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100 and 300 milliseconds, and 1 and 5 seconds. Gateway stages have millisecond resolution, so their first buckets are rough. CRS time cannot be measured on its own. It is part of other request time.
 
 The isolated diagnostics check in `demo/benchmark.py` verifies queue saturation, deadline handling, metrics and recovery without pausing the running sites.
+
+## Gateway capacity
+
+All sites share the connections of the gateway. Each worker process, one per CPU core, holds up to 4,096. A request to an origin uses two of them, and an open WebSocket keeps two. Raise the number with `WAF_WORKER_CONNECTIONS` in `.env` and recreate the gateway. Stay below 32,768, because the container allows 65,536 open files per process.
+
+Limits per client start once the gateway has read the request headers. A connection that never sends them closes after 10 seconds and is not limited by address. If someone opens thousands of such connections, limit new connections per address in the host firewall or the load balancer in front of MirsOx.
+
+## IPv6 visitors
+
+The gateway listens on IPv6 if the host supports it. By default Docker publishes the port on `127.0.0.1` only, and the gateway network has no IPv6. Without IPv6 on that network, Docker can present all IPv6 visitors as one address, so they would share one limit and one ban. Turn on both in `compose.override.yaml`.
+
+```yaml
+services:
+  gateway:
+    ports: ["[::]:443:8443"]
+networks:
+  edge:
+    enable_ipv6: true
+```
+
+Docker must recreate the network, so run `docker compose down` and start the stack again. Volumes stay. Then check in Traffic explorer that two IPv6 visitors from different networks have different client addresses. Limits, quotas and bans count one /64 network as one client.
 
 ## Backup and disaster recovery
 

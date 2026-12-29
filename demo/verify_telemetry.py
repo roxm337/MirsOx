@@ -139,7 +139,7 @@ def attribution():
     config = hashlib.sha256((ROOT / "demo/sites.toml").read_bytes()).hexdigest()
     curl("/allowed")
     curl("/", *TYPED, PAYLOAD)
-    eventually(lambda: len(events("reason=inspection")) == 6)
+    eventually(lambda: len(events("reason=inspection&route=pages")) == 6)
     state = json.loads(fetch("v1/sites/shop"))
     assert state["generation"] == config[:16]
     change = {"expected_revision": state["revision"], "policy": state["policy"]}
@@ -150,7 +150,7 @@ def attribution():
     new, old = events("action=allowed")
     assert (old["revision"], new["revision"]) == (state["revision"], revision)
     # CRS refused this one before the policy check, so no revision took part.
-    refused = events("reason=inspection")[0]
+    refused = events("reason=inspection&route=pages")[0]
     assert refused["revision"] is None
     [stopped, *_] = events("reason=response")
     assert stopped["revision"] == state["revision"]
@@ -227,8 +227,8 @@ def privacy():
 
 
 def evidence():
-    # Attacks on the verification endpoint leave no event. They must not hold their
-    # place in the evidence table either.
+    # Attacks on the verification endpoint must not hold their place in the evidence table.
+    # Those that CRS refused are events without a route. The burst limit refuses the rest.
     flood("/_waf_verify?q=<script>alert(1)</script>&n=", 200)
     eventually(lambda: resources()["collection"]["coverage"]["received"] >= 200)
     assert resources()["collection"]["evidence_pending"] == 0
@@ -238,8 +238,8 @@ def evidence():
     # Neither must a header that looks like part of the connector message.
     for text in ('[file "', '[unique_id "x"]', '[hostname "'):
         curl("/", "-H", f"Referer: {text}", *TYPED, PAYLOAD)
-    eventually(lambda: len(events("reason=inspection")) == 5)
-    for event in events("reason=inspection"):
+    eventually(lambda: len(events("reason=inspection&route=pages")) == 5)
+    for event in events("reason=inspection&route=pages"):
         assert event["crs"]["blocking_rule"] == 949110, event
     assert metric("waf_crs_evidence_missing_total") == 0
     print("CRS evidence survives floods and unusual bytes", flush=True)

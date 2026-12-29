@@ -33,8 +33,16 @@ error_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=crs info;
 client_max_body_size 1m;
 client_header_timeout 10s;
 send_timeout 30s;
-limit_req_zone "$server_name:$binary_remote_addr" zone=visitor:10m rate=40r/s;
-limit_conn_zone "$server_name:$binary_remote_addr" zone=connections:10m;
+# Also the pause before asking again for an origin name that failed to resolve.
+resolver_timeout 5s;
+# As in the agent, one IPv6 /64 is one client. A mapped IPv4 address counts as IPv4.
+map $binary_remote_addr $client_network {
+    default $binary_remote_addr;
+    "~(?s)^\x00{10}\xff\xff(.{4})$" $1;
+    "~(?s)^(.{8}).{8}$" $1;
+}
+limit_req_zone "$server_name:$client_network" zone=visitor:10m rate=40r/s;
+limit_conn_zone "$server_name:$client_network" zone=connections:10m;
 limit_conn_status 429;
 limit_req_status 429;
 
@@ -77,12 +85,20 @@ map $request_uri $path_parameters {
     default 0;
     "~*^[^?]*(;|%3b)" 1;
 }
+# On the verification endpoint, a refusal without an agent answer comes from CRS.
+map $upstream_status $refused_by_inspection {
+    default 0;
+    "" 1;
+}
 map $retry $retry_seconds {
     default "";
     "~^[1-9][0-9]{0,3}$" $retry;
 }
 server {
     listen 8443 ssl default_server;
+    # Bootstrap writes this file if the host supports IPv6.
+    include /rendered/ipv6_default*.inc;
+    http2 on;
     ssl_reject_handshake on;
     return 421;
 }

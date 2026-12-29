@@ -9,12 +9,13 @@ import unittest
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from ingress_config import compare, parse, tokens
+from ingress_config import SYSTEM_CA, compare, parse, server_line, tokens
 from ingress_report import load_cases, locate, read_images, report
 
 DEMO = Path(__file__).parent
 SOURCE = DEMO.parent / "agent/src/bin/bootstrap"
 PREFIX = "MIRSOX_RECEIPT "
+CONNECTIONS, RULES, CHECK = "limit:connections", "undeclared_rules", "check_request"
 IMAGES = {
     name: {"image": name, "digest": "sha256:" + "0" * 64}
     for name in ("gateway", "agent", "collector")
@@ -28,9 +29,10 @@ def inventory(name):
 def render(manifest):
     """Expand the bootstrap templates. Unknown fields become empty."""
 
-    def fill(name, **values):
+    def fill(template, **values):
         fields = defaultdict(str, generation=manifest["generation"], **values)
-        return (SOURCE / name).read_text().format_map(fields)
+        fields["patience"] = 3
+        return (SOURCE / template).read_text().format_map(fields)
 
     text = fill("health.conf")
     for site in manifest["sites"]:
@@ -43,7 +45,13 @@ def render(manifest):
                     route=place["route"],
                     upgrade="$ws" if place["websocket_handshake"] else '""',
                     scheme="https" if origin["tls"] else "http",
-                    service=origin["service"],
+                    name=origin.get("tls_name", origin["service"]),
+                    ca=SYSTEM_CA,
+                    zone="",
+                    burst=80,
+                    connections=80,
+                    idle=75,
+                    body=place["body_limit"],
                     id=site["site"],
                 )
                 if place["action"] == "forward"
@@ -52,8 +60,7 @@ def render(manifest):
         guard = "if ($path_parameters) { return 400; }"
         text += fill(
             "site.conf",
-            service=origin["service"],
-            port=origin["port"],
+            server=" ".join(server_line(origin)),
             host=site["host"],
             host_pattern=site["host"].replace(".", "[.]"),
             id=site["site"],
@@ -108,11 +115,9 @@ class Config(unittest.TestCase):
 
     def test_gateway_file_changes_are_found(self):
         for old, new, problem in (
-            ("limit_conn connections 80;", "", "missing_control:connections"),
-            ("limit_req zone=visitor burst=80 nodelay;", "", "missing_control:burst"),
             ("auth_request /_waf_check;", "", "missing_control:agent"),
             ("auth_request /_waf_check;", "auth_request off;", "missing_control:agent"),
-            ("limit_conn connections 80;", "modsecurity off;", "missing_control:crs"),
+            ("proxy_ssl_server_name on;", "modsecurity off;", "missing_control:crs"),
             ("proxy_ssl_server_name on;", "satisfy any;", "satisfy_any"),
             ("proxy_ssl_server_name on;", "return 200;", "local_content"),
             ("error_page 500 = @unavailable;", "", "error_handler"),
@@ -181,9 +186,17 @@ class Config(unittest.TestCase):
                 "undeclared_server",
             ),
             (
-                '"$server_name:$binary_remote_addr" zone=v',
+                '"$server_name:$client_network" zone=v',
                 "$host zone=v",
                 "limit_req_zone",
+            ),
+            ("rate=40r/s", "rate=400r/s", "limit_req_zone"),
+            ("zone=connections:10m;", "zone=other:10m;", "limit_conn_zone"),
+            ("http2 on;", "", "protocols"),
+            (
+                "location @unverified {",
+                "location @unverified { proxy_pass http://x;",
+                "forwarding_handler",
             ),
             ("server unix:/run/waf/agent.sock;", "server agent:1;", "agent_upstream"),
         ):
@@ -193,6 +206,23 @@ class Config(unittest.TestCase):
     def test_rendered_changes_are_found(self):
         for old, new, problem in (
             ("server catalog:8000;", "server other:8000;", "origin"),
+            ("server catalog:8000;", "server catalog:8000 resolve;", "origin"),
+            ("limit_conn connections 80;", "", "missing_control:connections"),
+            ("limit_conn connections 80;", "limit_conn connections 800;", CONNECTIONS),
+            ("limit_req zone=visitor burst=80 nodelay;", "", "missing_control:burst"),
+            ("burst=80 nodelay;", "burst=8000 nodelay;", "limit:burst"),
+            (
+                "client_max_body_size 1048576;",
+                "client_max_body_size 2097152;",
+                "limit:body",
+            ),
+            ("'SecRequestBodyLimit 1048576'", "'SecRequestBodyLimit 9'", RULES),
+            ("modsecurity_rules 'SecRequestBodyLimit 1048576';", "", RULES),
+            ("'SecRequestBodyLimit 1048576'", "'SecRuleEngine Off'", RULES),
+            ("error_page 403 = @unverified;", "", "error_handler"),
+            ("= @unverified;", "=204 @unverified;", "error_handler"),
+            ("X-Site shop;", "X-Site shop; proxy_set_header X-Waf-Paths '{}';", CHECK),
+            ("http2 on;", "", "protocols"),
             ("proxy_pass http://waf_origin_shop;", "proxy_pass http://x;", "target"),
             ("if ($ambiguous) { return 400; }", "", "missing_control:path"),
             ("if ($ssl_server_name != shop.test)", "if ($x)", "missing_control:sni"),
@@ -218,6 +248,66 @@ class Config(unittest.TestCase):
                 self.assertIn(problem, self.problems(files))
                 findings = compare(join(files), self.manifest)["findings"]
                 self.assertIn("digest", {f["problem"] for f in findings})
+
+    def test_listeners_are_the_same_on_ipv6(self):
+        files = dump(self.manifest)
+        default = {"/rendered/ipv6_default.inc": "listen [::]:8443 ssl default_server;"}
+        site = {"/rendered/ipv6_site.inc": "listen [::]:8443 ssl;"}
+        self.assertEqual(self.problems(files | default | site), set())
+        self.assertEqual(self.problems(files | default), {"listener"})
+        self.assertEqual(self.problems(files | site), {"extra_listener"})
+
+    def test_site_settings_are_compared(self):
+        """Own limits, path settings and an origin on another host."""
+        shop = self.manifest["sites"][0]
+        shop["client_limits"] = {
+            "requests_per_second": 9,
+            "burst": 7,
+            "connections": 5,
+        }
+        shop["paths"] = {"ignore_case": True, "aliases": {"/index.php": "/"}}
+        shop["origin"] = {
+            "service": "app.example.com",
+            "port": 443,
+            "tls": True,
+            "resolve": True,
+            "tls_name": "www.example.com",
+            "ca": "app.pem",
+        }
+        files = dump(self.manifest)
+        other, own = files["/rendered/sites.conf"].split("upstream waf_origin_"), []
+        for part in other:
+            if part.startswith("shop "):
+                for old, new in (
+                    ("zone=visitor burst=80", "zone=visitor_shop burst=7"),
+                    ("connections 80;", "connections 5;"),
+                    (SYSTEM_CA, "/certs/app.pem"),
+                    (
+                        "location = /_waf_check {",
+                        "location = /_waf_check { proxy_set_header X-Waf-Paths '"
+                        + json.dumps(shop["paths"])
+                        + "';",
+                    ),
+                ):
+                    self.assertIn(old, part)
+                    part = part.replace(old, new)
+            own.append(part)
+        zone = '"$server_name:$client_network" zone=visitor_shop:10m rate=9r/s;'
+        text = f"limit_req_zone {zone}\n" + "upstream waf_origin_".join(own)
+        self.assertEqual(self.problems({**files, "/rendered/sites.conf": text}), set())
+        for old, new, problem in (
+            ("rate=9r/s", "rate=90r/s", "limit_req_zone"),
+            ("zone=visitor_shop burst", "zone=visitor burst", "missing_control:burst"),
+            ("connections 5;", "connections 80;", "limit:connections"),
+            ("/certs/app.pem", SYSTEM_CA, "origin_certificate"),
+            ("www.example.com", "app.example.com", "origin_certificate"),
+            ("app.example.com:443 resolve", "app.example.com:443", "origin"),
+            ('"ignore_case": true', '"ignore_case": false', "check_request"),
+        ):
+            with self.subTest(problem=problem):
+                self.assertIn(old, text)
+                changed = {**files, "/rendered/sites.conf": text.replace(old, new)}
+                self.assertEqual(self.problems(changed), {problem})
 
     def test_engine_without_rules_is_found(self):
         files = dump(self.manifest)
@@ -291,7 +381,8 @@ class Evidence:
                 if isinstance(status, list):
                     status = status[case["by"].index(kind)]
                 statuses[str(status)] += 1
-                if case["logged"]:
+                recorded = case["class"] == "verification" and kind == "crs"
+                if case["logged"] or recorded:
                     self.add(f"{len(self.records):032x}", case, kind, status)
             self.observed[key] = dict(statuses)
 
@@ -306,7 +397,10 @@ class Evidence:
             return
         site = self.sites.get(case["site"], {"host": "", "locations": []})
         place = locate(site["locations"], case["path"]) or {}
-        found["case"] = {"case": case["id"]}
+        if case["class"] == "verification":
+            found["verification"], place = {}, {"route": ""}
+        else:
+            found["case"] = {"case": case["id"]}
         found["gateway"] = {"site": site["host"], "status": status}
         found["edge"] = {
             "host": site["host"],
@@ -367,7 +461,9 @@ class Report(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["generation"], self.run_.manifest["generation"])
         self.assertEqual(result["images"]["agent"]["digest"], "sha256:" + "0" * 64)
-        self.assertTrue(all(line["requests"] for line in result["matrix"]))
+        # The run uses IPv4, so the report must not claim anything about IPv6.
+        idle = [line["match"] for line in result["matrix"] if not line["requests"]]
+        self.assertEqual(idle, ["[::]:8443"])
 
     def test_empty_input_fails(self):
         self.run_.records = {}
@@ -489,7 +585,7 @@ class Report(unittest.TestCase):
         self.fails("case page-shop: 0 records", "1 undeclared requests")
         self.setUp()
         self.run_.records["e" * 32] = {"headers": {}, "verification": {}}
-        self.fails("4 verification records")
+        self.fails("4 verification records answered by verification")
 
     def test_client_result_must_match(self):
         self.run_.observed["page-shop"] = {"500": 1}
@@ -505,6 +601,25 @@ class Report(unittest.TestCase):
         self.run_ = Evidence(self.run_.manifest, cases)
         result = self.fails("unseen class: docs /")
         self.assertEqual(len(result["failures"]), 1)
+
+    def test_verification_records_only_what_crs_refused(self):
+        def attack():
+            self.setUp()
+            groups = self.run_.records.values()
+            return next(g for g in groups if "verification" in g and "edge" in g)
+
+        for source, label in (
+            ("gateway", "missing_gateway"),
+            ("edge", "unexpected_verification_records"),
+            ("headers", "unexpected_verification_records"),
+        ):
+            del attack()[source]
+            self.fails("1 x " + label)
+        attack()["edge"]["rules"] = [942100]
+        self.fails("verification record with other CRS rules")
+        # The agent refused this ticket, so it must leave no record.
+        attack()["edge"].update(check="403", rules=[])
+        self.fails("1 x unexpected_verification_records")
 
     def test_known_false_block_must_stay_the_same(self):
         result = self.run_.report()

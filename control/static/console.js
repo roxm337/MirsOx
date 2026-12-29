@@ -753,6 +753,22 @@ function databaseStatus(data) {
     (!g.asn && !g.country ? pair("Local IP databases", "None loaded") : "")
   );
 }
+function clientLimits(limits) {
+  const l = limits || { requests_per_second: 40, burst: 80, connections: 80 };
+  return pair(
+    "Limits per client",
+    `${num(l.requests_per_second)} requests/s · burst ${num(l.burst)} · ${num(l.connections)} connections`,
+  );
+}
+function pathMatching(paths) {
+  if (!paths) return "";
+  const aliases = Object.entries(paths.aliases).map(([a, b]) => a + " = " + b);
+  return pair(
+    "Path matching",
+    [paths.ignore_case ? "Letter case ignored" : "Exact letter case", ...aliases]
+      .join(" · "),
+  );
+}
 function health(o, s, { feeds, resources, databases }) {
   const check = (name, ok, detail) =>
     `<div class="row"><div><h3>${h(name)}</h3><small>${h(detail)}</small></div>${badge(ok ? "ok" : "warning", ok ? "Healthy" : "Check")}</div>`;
@@ -770,8 +786,8 @@ function health(o, s, { feeds, resources, databases }) {
  ${pair("CRS automatic bans", site.crs_bans ? site.crs_bans.threshold + " blocks / 15 min · " + site.crs_bans.seconds + "s to " + site.crs_bans.max_seconds + "s" : "Off · observation only")}
  ${session.all_sites === false ? "" : databaseStatus(databases)}
  ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
- ${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
- ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP"))).join("")}
+ ${pathMatching(site.paths)}${clientLimits(site.client_limits)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
+ ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP") + " · " + (r.body_limit || site.body_limit || "1MiB") + " body")).join("")}
  <div class="row"><button data-page="policies">Review policies</button></div></section></div>`;
 }
 function revision(s) {
@@ -1092,17 +1108,18 @@ function differences(old, p) {
   return rows.join("");
 }
 let draft;
-function review(p, version) {
+function review(p, version, routes = [], restorable = true) {
   const changes = differences(snapshot.policy, p);
   draft = { policy: p, expected_revision: snapshot.revision };
   drawer(
     version ? "Revision " + version : "Review changes",
     `<form id="publish" class="stack">
  <p>${h(site.host)} · Compared with revision ${snapshot.revision}</p>
+ ${routes.length ? `<p>${restorable ? "Adapted to the current routes" : "This revision cannot be restored"}: ${h(routes.join(", "))}</p>` : ""}
  <div>${changes || "No changes from the current policy."}</div>
  ${version ? `<details><summary>View policy</summary><pre>${h(JSON.stringify(p, null, 2))}</pre></details>` : ""}
  ${
-   operator && changes
+   operator && changes && restorable
      ? `<label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
  <button class="primary">${version ? "Restore as new revision" : "Publish changes"}</button>`
      : ""
@@ -1970,7 +1987,9 @@ document.addEventListener("click", (event) => {
   if (btn.id === "versions" && $("policy")) return task(versions);
   if (d.version)
     return task(async () =>
-      review((await api(path("/revisions/" + d.version))).policy, d.version),
+      api(path("/revisions/" + d.version)).then((r) =>
+        review(r.policy, d.version, r.route_changes, r.restorable),
+      ),
     );
 });
 function connectChart() {
