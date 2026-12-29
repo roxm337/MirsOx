@@ -61,7 +61,8 @@ fn compile(raw: &str) -> Result<Plan, ServiceError> {
     compile_with(raw, Default::default())
 }
 fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan, ServiceError> {
-    let config: Config = toml::from_str(raw)?;
+    // The message names the line. The error itself would repeat the whole file.
+    let config: Config = toml::from_str(raw).map_err(|error| error.to_string())?;
     let id = Regex::new(r"^[a-z][a-z0-9-]{0,31}$")?;
     let host = Regex::new(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")?;
     if !(1..=100).contains(&config.sites.len()) {
@@ -374,10 +375,11 @@ fn main() -> Result<(), ServiceError> {
             return Ok(());
         }
         [cmd] if cmd == "plan" => return migration::plan(),
+        [cmd] if cmd == "revert" => return migration::revert(),
         [cmd] if cmd == "initialize" => return initialize(),
         [] => {}
         _ => return Err(
-            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml> | plan"
+            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml> | plan | revert"
                 .into(),
         ),
     }
