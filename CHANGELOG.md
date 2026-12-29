@@ -4,7 +4,9 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
-Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `./demo/init.sh` once after upgrading to create the metrics credential.
+## [0.2.0] - 2026-12-29
+
+**Updating from 0.1.2:** move to a release archive with `./mirsox init --from`, which keeps your accounts, policies, bans and events. Follow [Move from the demo profile](guides/production.md#move-from-the-demo-profile). If you stay with a copy from git and the demo profile, read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) and run `./demo/init.sh` once to create the metrics credential.
 
 ### Added
 
@@ -131,7 +133,8 @@ First public release.
 - **Reliability:** an on-disk event buffer for database outages, limits on concurrent work, Prometheus metrics, and backup and restore.
 - **Checks:** unit tests and six integration suites that run on disposable stacks.
 
-[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/roxm337/MirsOx/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/roxm337/MirsOx/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roxm337/MirsOx/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/roxm337/MirsOx/releases/tag/v0.1.0
