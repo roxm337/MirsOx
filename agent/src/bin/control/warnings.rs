@@ -115,6 +115,13 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
             }
         }
     }
+    let enforcement = s.agent.as_ref().and_then(|a| a.enforcement.as_ref());
+    if enforcement.is_some_and(|e| e.exceptions_refused) {
+        found.push((
+            "crs_exceptions",
+            "The gateway refused the latest CRS exceptions. The former ones still apply.".into(),
+        ));
+    }
     if s.limits.is_none() {
         found.push((
             "quota_store",
