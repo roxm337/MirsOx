@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from verify import ENV, PROJECT, ROOT, eventually
+from verify import ENV, PROJECT, ROOT, eventually, inside
 
 
 def service_cpu(compose, service):
@@ -381,7 +381,7 @@ def buffer_outage(compose, binary, port, cert, live=False):
 
     def status():
         return json.loads(
-            compose("exec", "-T", "collector", "cat", "/buffer/status.json")
+            inside("collector", "cat /buffer/status.json")
         )
 
     def sql(query):
@@ -441,12 +441,8 @@ def buffer_outage(compose, binary, port, cert, live=False):
     # Count bytes on the same immutable backlog. No event data leaves the
     # disposable collector. Plain batches are valid when compression loses.
     raw_bytes = int(
-        compose(
-            "exec",
-            "-T",
+        inside(
             "collector",
-            "sh",
-            "-ec",
             """cd /buffer
         set -- *.batch.gz
         if [ -f "$1" ]; then gzip -t "$@"; fi
@@ -797,13 +793,7 @@ def run(directory, args):
             return
         if args.mixed:
             queue = int(
-                compose(
-                    "exec",
-                    "-T",
-                    "collector",
-                    "cat",
-                    "/proc/sys/net/unix/max_dgram_qlen",
-                )
+                inside("collector", "cat /proc/sys/net/unix/max_dgram_qlen")
             )
             cursor, _ = recorded_events(compose, 0)
             start = stages(compose)

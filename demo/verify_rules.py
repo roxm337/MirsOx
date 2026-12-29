@@ -1,6 +1,6 @@
 """The gateway keeps serving with working CRS rules through faults and restarts."""
 
-from verify import compose, eventually
+from verify import compose, eventually, inside
 from verify_exceptions import ARABIC, exception, run, running
 
 
@@ -30,7 +30,7 @@ def broken(stack):
         " && echo \"modsecurity_rules 'SecRule BROKEN';\" > {0}/shop.conf"
         " && echo {0} > current"
     ).format("0" * 32)
-    compose("exec", "-T", "agent", "sh", "-c", script)
+    inside("agent", script)
     eventually(lambda: "former ones still apply" in compose("logs", "gateway"))
     eventually(lambda: "0" * 32 in compose("logs", "gateway"))
     assert running() == good

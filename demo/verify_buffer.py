@@ -9,7 +9,7 @@ import ssl
 import subprocess
 import urllib.request
 
-from verify import ROOT, compose, eventually, workers
+from verify import ROOT, compose, eventually, inside, workers
 
 
 def run():
@@ -58,9 +58,7 @@ def run():
     visit(True)
     eventually(lambda: buffer().get("pending") == 2)
     assert "waf_event_buffer_pending 2" in get("metrics")
-    encoded = compose(
-        "exec", "-T", "collector", "sh", "-ec", "cat /buffer/*.batch.gz | base64"
-    )
+    encoded = inside("collector", "cat /buffer/*.batch.gz | base64")
     raw = gzip.decompress(base64.b64decode(encoded)).decode()
     assert (
         raw and peer not in raw and "private-marker" not in raw and "peers" not in raw
@@ -70,14 +68,8 @@ def run():
     )
 
     # Simulate an ambiguous commit by replaying a second copy of the first batch.
-    compose(
-        "exec",
-        "-T",
-        "collector",
-        "sh",
-        "-ec",
-        'cd /buffer; set -- *.batch.gz; cp "$1" "00000000000000000100-${1#*-}"',
-    )
+    copy = 'cd /buffer; set -- *.batch.gz; cp "$1" "00000000000000000100-${1#*-}"'
+    inside("collector", copy)
     compose("restart", "-t", "2", "collector")
     eventually(lambda: buffer().get("pending", 0) > 2)
     # Each nginx worker loses the first event it sends after the collector restarts.
@@ -118,7 +110,9 @@ def run():
     sql("DROP TRIGGER a_slow ON traffic")
 
     # An event the database always refuses must not hold up the ones behind it.
-    sql("ALTER TABLE traffic ADD CONSTRAINT refused CHECK (action<>'blocked') NOT VALID")
+    sql(
+        "ALTER TABLE traffic ADD CONSTRAINT refused CHECK (action<>'blocked') NOT VALID"
+    )
     visit(True)
     visit()
     eventually(lambda: sql("SELECT count(*) FROM traffic") == "5")
