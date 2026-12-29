@@ -179,7 +179,7 @@ Copy the folder to another host, together with `.env`, `config/` and the keys in
 
 ## Move from the demo profile
 
-If you already protect an application with the edited demo files, keep your accounts, policies, bans and events. Create your own [named account](accounts.md#enroll-the-first-owner) first, because the shared tokens stop working.
+If you already protect an application with the edited demo files, keep your accounts, policies, bans and events. The shared tokens stop working, so you need a [named account](accounts.md#enroll-the-first-owner). An account that you have already keeps working. If you have none, create it after the move. Version 0.1.2 does not know the command `account enroll` yet.
 
 Unpack a release next to the folder that you use now, and name that folder.
 
