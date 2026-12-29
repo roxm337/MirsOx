@@ -1,9 +1,11 @@
 """Install the production profile from a clean copy and renew its certificates."""
 
+import contextlib
 import hashlib
 import http.client
 import json
 import os
+import pty
 import shutil
 import socket
 import ssl
@@ -151,9 +153,14 @@ class Server:
         data = {"name": name, "password": PASSWORD, "code": code(self.key)}
         return self.api("login", method="POST", data=data)["token"]
 
+    def forget(self):
+        """Start again with init. The secrets stay."""
+        for name in (".env", "config/sites.toml", "config/compose.yaml"):
+            (self.root / name).unlink()
+
     def close(self):
         self.compose("down", "-v", "-t", "2", "--remove-orphans", expect=None)
-        docker("rm", "-f", APP, check=False)
+        docker("rm", "-f", APP, APP + "-tls", check=False)
         docker("network", "rm", APP, check=False)
 
 
@@ -178,9 +185,83 @@ def empty(server):
     config = server.compose("config")
     for sample in ("catalog", "forum", "admin_token", "demo/sites.toml"):
         assert sample not in config, sample
-    for name in (".env", "config/sites.toml", "config/compose.yaml"):
-        (server.root / name).unlink()
+    server.forget()
     print("A clean copy enables no sample application and no shared token", flush=True)
+
+
+TLS = """
+pid /tmp/nginx.pid;
+error_log /dev/stderr;
+events {}
+http {
+  access_log off;
+  client_body_temp_path /tmp/body;
+  proxy_temp_path /tmp/proxy;
+  fastcgi_temp_path /tmp/fastcgi;
+  uwsgi_temp_path /tmp/uwsgi;
+  scgi_temp_path /tmp/scgi;
+  server {
+    listen 8443 ssl;
+    ssl_certificate /c/wiki.pem;
+    ssl_certificate_key /c/wiki-key.pem;
+    location / { return 204; }
+  }
+}
+"""
+
+
+def questions(server):
+    """On a terminal, init asks for what is missing and repeats a wrong answer."""
+    leader, follower = pty.openpty()
+    process = subprocess.Popen(
+        [sys.executable, "mirsox", "init", "--origin", "https://10.0.0.5:8443"],
+        cwd=server.root,
+        env=server.env,
+        stdin=follower,
+        stdout=follower,
+        stderr=follower,
+    )
+    os.close(follower)
+    os.write(leader, f"shop\nNot a name\n{HOST}\n".encode())
+    output = b""
+    # Linux reports the end of a terminal as an error.
+    with contextlib.suppress(OSError):
+        while part := os.read(leader, 4096):
+            output += part
+    assert process.wait(30) == 0, output
+    assert b"Use a lowercase DNS name" in output
+    text = (server.root / "config/sites.toml").read_text()
+    assert f'host = "{HOST}"' in text and 'address = "10.0.0.5"' in text
+    server.forget()
+    print("Init asks for what is missing on a terminal", flush=True)
+
+
+def private_origin(server):
+    """An application on another address, with a certificate from its own authority."""
+    cert, key = issue(server.files, "wiki", "wiki.internal.test")
+    key.chmod(0o644)
+    other, _ = issue(server.files, "stranger", "wiki.internal.test")
+    (server.files / "nginx.conf").write_text(TLS)
+    server.files.chmod(0o755)
+    options = ("--name", APP + "-tls", "--network", APP, "--entrypoint", "nginx")
+    mount = ("-v", f"{server.files}:/c:ro", server.gateway)
+    docker("run", "-d", *options, *mount, "-g", "daemon off;", "-c", "/c/nginx.conf")
+    found = json.loads(docker("inspect", APP + "-tls"))[0]["NetworkSettings"]
+    address = found["Networks"][APP]["IPAddress"]
+    origin = ("--origin", f"https://{address}:8443", "--network", APP)
+    shop = ("--site", "shop", "--host", HOST, *origin)
+    name = ("--origin-name", "wiki.internal.test")
+    for authority, expected in (
+        (other, "FAIL    No connection"),
+        (cert, f"The application at {address}:8443 answers 204"),
+    ):
+        server.mirsox("init", *shop, *name, "--origin-ca", str(authority))
+        output = server.mirsox("check", expect=1)
+        assert expected in output, output
+        server.forget()
+    print(
+        "A private application must prove its name before anything starts", flush=True
+    )
 
 
 def first_site(server):
@@ -296,11 +377,12 @@ def main(check):
         cwd=ROOT,
         env=ENV,
     )
-    image = json.loads(config)["services"]["agent"]["image"]
+    services = json.loads(config)["services"]
     with tempfile.TemporaryDirectory() as folder:
         server = Server(folder)
+        server.gateway = services["gateway"]["image"]
         try:
-            application(image)
+            application(services["agent"]["image"])
             check(server)
         finally:
             server.close()
@@ -318,6 +400,8 @@ def install(server):
 
 def run(server):
     empty(server)
+    questions(server)
+    private_origin(server)
     first_site(server)
     port_80(server)
     renewal(server)

@@ -48,11 +48,12 @@ jobs:
       - name: Ingress evidence unit tests
         run: |
           python3 -m unittest discover -s demo -p 'test_*.py'
-          # Operators run these two commands with the oldest Python that MirsOx supports.
+          # Operators run these commands with the oldest Python that MirsOx supports.
           cd demo
           uv run --no-project --python 3.9 python -c 'import ingress_config, ingress_report'
+          uv run --no-project --python 3.9 python ../mirsox --help > /dev/null
       - name: Python lint
-        run: uvx ruff@0.17.8 check demo
+        run: uvx ruff@0.17.8 check demo mirsox
       - name: Console syntax
         run: for file in control/static/*.js; do node --check "$file"; done
 
@@ -98,6 +99,9 @@ jobs:
           - verify_exceptions
           - verify_rules
           - verify_loader
+          - verify_production
+          - verify_rollback
+          - verify_adoption
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
