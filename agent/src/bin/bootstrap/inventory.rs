@@ -17,7 +17,8 @@ pub fn manifest(generation: &str, nginx: &str, sites: Vec<Value>) -> Value {
         "listeners": [
             {"bind":"8443", "class":"default_reject", "owner":"gateway", "action":"reject_handshake_or_421"},
             {"bind":"[::]:8443", "class":"default_reject", "owner":"gateway", "action":"reject_handshake_or_421", "requires":"ipv6"},
-            {"bind":"8080", "class":"default_reject", "owner":"gateway", "action":"421"},
+            {"bind":"8080", "match":"^~ /.well-known/acme-challenge/", "class":"certificate_challenge", "owner":"gateway", "action":"static_file"},
+            {"bind":"8080", "match":"/", "class":"local_reject", "owner":"gateway", "action":"421"},
             {"bind":"[::]:8080", "class":"default_reject", "owner":"gateway", "action":"421", "requires":"ipv6"},
             {"bind":"127.0.0.1:8090", "match":"= /ready", "class":"health", "owner":"agent", "action":"check_generation"},
             {"bind":"127.0.0.1:8090", "match":"= /status", "class":"health", "owner":"gateway", "action":"request_counter"},
@@ -143,7 +144,7 @@ mod tests {
         assert!(default.contains("ssl_reject_handshake on;"));
         assert!(default.contains("return 421;") && names(default).is_empty());
         let plain = block(&template, "server {\n    listen 8080 default_server;");
-        assert!(plain.contains("return 421;") && names(plain).is_empty());
+        assert_eq!(names(plain), declared("listeners", Some("8080")));
         assert_eq!(template.matches("server {\n").count(), 2);
         assert_eq!(names(include_str!("http.conf")), declared("http", None));
     }

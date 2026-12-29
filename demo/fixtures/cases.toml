@@ -537,6 +537,17 @@ by = "gateway"
 logged = false
 
 [[case]]
+id = "http-unknown-challenge"
+class = "listener"
+site = "gateway"
+kind = "http"
+path = "/.well-known/acme-challenge/missing"
+headers = { Host = "unknown.test" }
+status = 404
+by = "gateway"
+logged = false
+
+[[case]]
 id = "http-unknown-host"
 class = "listener"
 site = "gateway"

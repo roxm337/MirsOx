@@ -326,8 +326,8 @@ class Comparison:
         listens = [item.args for item in every(server, "listen")]
         self.check("gateway", bind, "extra_listener", listens == expected)
         if bind == "8080":
-            answer = last("return", server) == ["421"] and not every(server, "if")
-            self.check("gateway", bind, "default_answer", answer)
+            answers = self.local(server, "return|error_page|if")
+            self.check("gateway", bind, "server_answer", not answers)
         elif not declared:
             self.protocols("gateway", bind, server)
             rejects = last("ssl_reject_handshake", server) == ["on"]
@@ -335,7 +335,9 @@ class Comparison:
             answer = last("return", server) == ["421"] and not every(server, "if")
             self.check("gateway", bind, "default_answer", answer)
         for match, entry, place in self.places("gateway", server, declared):
-            if entry["action"] == "request_counter":
+            if entry["class"] == "certificate_challenge":
+                self.challenge("gateway", bind + " " + match, place)
+            elif entry["action"] == "request_counter":
                 counts = every(place, "stub_status") and not self.passes(place)
                 served = bool(counts) and not self.local(place)
                 self.check("gateway", match, "health_target", served)
@@ -464,12 +466,16 @@ class Comparison:
                 same = [i.args for i in place] == [target] and place[0].name == "return"
                 self.check(name, label + " " + match, "redirect", same)
             else:
-                same = {item.name: item.args for item in place} == {
-                    "root": ["/acme"],
-                    "disable_symlinks": ["on"],
-                    "default_type": ["text/plain"],
-                }
-                self.check(name, label + " " + match, "challenge_files", same)
+                self.challenge(name, label + " " + match, place)
+
+    def challenge(self, site, match, place):
+        """Files of a certificate tool, from one folder and without following links."""
+        same = {item.name: item.args for item in place} == {
+            "root": ["/acme"],
+            "disable_symlinks": ["on"],
+            "default_type": ["text/plain"],
+        }
+        self.check(site, match, "challenge_files", same)
 
     def guard(self, site, server):
         name, host = site["site"], site["host"]

@@ -29,9 +29,17 @@
       "requires": "ipv6"
     },
     {
+      "action": "static_file",
+      "bind": "8080",
+      "class": "certificate_challenge",
+      "match": "^~ /.well-known/acme-challenge/",
+      "owner": "gateway"
+    },
+    {
       "action": "421",
       "bind": "8080",
-      "class": "default_reject",
+      "class": "local_reject",
+      "match": "/",
       "owner": "gateway"
     },
     {

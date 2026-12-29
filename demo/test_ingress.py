@@ -182,6 +182,10 @@ class Config(unittest.TestCase):
             ("return 421;", "return 200;", "default_answer"),
             ("return 421;", "return 421; if ($arg_x) {}", "default_answer"),
             ("listen 8080 default_server;", "listen 80;", "missing_listener"),
+            ("location / { return 421; }", "", "missing_location"),
+            ("location / { return 421; }", "return 200;", "server_answer"),
+            ("location / { return 421; }", "location / { root /; }", "local_answer"),
+            ("root /acme;", "root /;", "challenge_files"),
             ("return 421;", "return 421; listen 8080;", "extra_listener"),
             (
                 "include /rendered/sites.conf;",

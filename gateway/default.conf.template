@@ -110,12 +110,20 @@ server {
     ssl_reject_handshake on;
     return 421;
 }
-# Plain HTTP for a name that is not configured.
+# Plain HTTP for a name that is not configured. A certificate tool can prove a new name here
+# before its site goes live.
 server {
     listen 8080 default_server;
     include /rendered/ipv6_http_default.inc*;
     modsecurity off;
+    limit_req zone=visitor burst=80 nodelay;
+    limit_conn connections 80;
     access_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=verify verification;
-    return 421;
+    location ^~ /.well-known/acme-challenge/ {
+        root /acme;
+        disable_symlinks on;
+        default_type text/plain;
+    }
+    location / { return 421; }
 }
 include /rendered/sites.conf;

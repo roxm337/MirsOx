@@ -286,19 +286,19 @@ def coverage(inventory, cases, results, rows):
             and path in (None, cases[key]["path"])
         )
 
-    health = [e for e in inventory["listeners"] if "match" in e]
     for entry in inventory["listeners"]:
-        if entry["class"] == "default_reject":
-            # These requests use IPv4. verify_routes.py covers the IPv6 listener.
-            plain = entry["bind"] == "8080"
-            hits = (
-                total("http") if plain else total("handshake") + total("unknown-host")
-            )
+        if "match" not in entry:
+            # These requests use IPv4. verify_routes.py covers the IPv6 listeners.
+            hits = total("handshake") + total("unknown-host")
             add("gateway", entry, 0 if "requires" in entry else hits)
-        else:
-            paths = {c["path"] for c in cases.values() if c["kind"] == "health"}
-            hits = [p for p in paths if locate(health, p) is entry]
-            add("gateway", entry, sum(total("health", p) for p in hits))
+            continue
+        kind = "http" if entry["bind"] == "8080" else "health"
+        same = [e for e in inventory["listeners"] if e["bind"] == entry["bind"]]
+        paths = {c["path"] for c in cases.values() if c["kind"] == kind}
+        hits = [p for p in paths if locate(same, p) is entry]
+        label = "port 80 " if kind == "http" else ""
+        shown = {**entry, "match": label + entry["match"]}
+        add("gateway", shown, sum(total(kind, p) for p in hits))
     for site in inventory["sites"]:
         name = site["site"]
         own = [row for row in rows if row["site"] == name]
