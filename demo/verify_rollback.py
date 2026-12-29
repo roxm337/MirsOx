@@ -1,5 +1,10 @@
 """Changes to a production installation that fail, are rolled back or need a backup."""
 
+import signal
+import subprocess
+import sys
+import time
+
 from verify import eventually
 from verify_production import install, main
 
@@ -29,6 +34,37 @@ def failures(server):
     server.tls = server.port("gateway", 8443)
     assert server.visit()[0] == 200
     print("A change that does not work never replaces one that does", flush=True)
+
+
+def interrupted(server):
+    """The connection to the server drops while the services restart."""
+    sites = server.root / "config/sites.toml"
+    good = sites.read_text()
+    sites.write_text(good + "# Interrupted\n")
+    process = subprocess.Popen(
+        [sys.executable, "-u", "mirsox", "up"],
+        cwd=server.root,
+        env=server.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    while "Validated" not in process.stdout.readline():
+        assert process.poll() is None
+    time.sleep(2)
+    process.send_signal(signal.SIGHUP)
+    output = process.communicate(timeout=60)[0]
+    assert process.returncode == 1 and "Your sites can be offline" in output, output
+    output = server.mirsox("rollback")
+    assert "The configuration that worked runs again" in output, output
+    assert sites.read_text() == good
+    refused = sites.with_name("sites.toml.refused").read_text()
+    assert refused.endswith("# Interrupted\n")
+    server.tls = server.port("gateway", 8443)
+    assert server.visit()[0] == 200
+    print("An interrupted change can be dropped with one command", flush=True)
 
 
 def earlier(server, token):
@@ -86,6 +122,7 @@ def lost(server):
 def run(server):
     install(server)
     failures(server)
+    interrupted(server)
     earlier(server, server.owner())
     lost(server)
 

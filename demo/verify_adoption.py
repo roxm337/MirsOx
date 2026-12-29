@@ -1,9 +1,10 @@
 """Move an installation with real data from the demo profile to the production profile."""
 
 import json
+import socket
 
-from verify import eventually
-from verify_production import APP, HOST, issue, main
+from verify import PROJECT, eventually
+from verify_production import APP, HOST, docker, issue, main
 
 
 def before(server):
@@ -46,6 +47,11 @@ def adopt(server, shared, revision):
     assert "# Mine" in settings and "WAF_CONSOLE_HOSTS=waf.example.internal" in settings
     # Nothing has changed for visitors yet.
     assert server.visit()[0] == 200
+    with socket.create_server(("127.0.0.1", 0)) as busy:
+        taken = {"WAF_LISTEN_HTTPS": f"127.0.0.1:{busy.getsockname()[1]}"}
+        output = server.mirsox("up", env=taken, expect=1)
+        assert "Another program already uses port" in output, output
+    assert server.visit()[0] == 200
     cert, key = issue(server.files, "real", HOST)
     server.mirsox("certificate", "shop", "--cert", str(cert), "--key", str(key))
     output = server.mirsox("up")
@@ -53,6 +59,8 @@ def adopt(server, shared, revision):
     server.tls = server.port("gateway", 8443)
     services = set(server.compose("ps", "-a", "--services").split())
     assert not services & {"catalog", "forum"}, services
+    networks = docker("network", "ls", "--format", "{{.Name}}").split()
+    assert not {f"{PROJECT}_catalog", f"{PROJECT}_forum"} & set(networks)
     assert server.api("login") == {"shared": False}
     server.api("session", shared, expect=401)
     token = server.sign_in()

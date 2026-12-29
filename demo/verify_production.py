@@ -32,13 +32,14 @@ def docker(*args, check=True):
     return done.stdout.strip()
 
 
-def issue(folder, name, host, days=90):
-    """A certificate for one public name, signed by itself."""
+def issue(folder, name, *hosts, days=90):
+    """A certificate for public names, signed by itself."""
     cert, key = folder / f"{name}.pem", folder / f"{name}-key.pem"
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", str(days)]
-        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={host}"]
-        + ["-addext", f"subjectAltName=DNS:{host}", "-keyout", key, "-out", cert],
+        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={hosts[0]}"]
+        + ["-addext", "subjectAltName=" + ",".join(f"DNS:{host}" for host in hosts)]
+        + ["-keyout", key, "-out", cert],
         check=True,
         capture_output=True,
     )
@@ -55,8 +56,12 @@ class Server:
         private = (".git", ".venv", ".runtime", ".env", "config", "target")
         ignore = shutil.ignore_patterns(*private, "__pycache__", "*.mmdb")
         shutil.copytree(ROOT, self.root, ignore=ignore)
-        self.env = {**ENV, "COMPOSE_PROJECT_NAME": PROJECT, "WAF_HTTP_PORT": "0"}
-        self.env.update(WAF_DBIP_UPDATES="0")
+        self.env = {
+            **ENV,
+            "COMPOSE_PROJECT_NAME": PROJECT,
+            "WAF_LISTEN_HTTP": "127.0.0.1:0",
+        }
+        self.env.update(WAF_DBIP_UPDATES="0", WAF_LISTEN_HTTPS="127.0.0.1:0")
         # The profile must turn shared tokens off by itself.
         assert self.env["WAF_SHARED_TOKENS"] == "1"
 
@@ -222,7 +227,7 @@ def questions(server):
         stderr=follower,
     )
     os.close(follower)
-    os.write(leader, f"shop\nNot a name\n{HOST}\n".encode())
+    os.write(leader, f"shop\nNot a name\n{HOST}\nshop.internal.test\n".encode())
     output = b""
     # Linux reports the end of a terminal as an error.
     with contextlib.suppress(OSError):
@@ -232,6 +237,7 @@ def questions(server):
     assert b"Use a lowercase DNS name" in output
     text = (server.root / "config/sites.toml").read_text()
     assert f'host = "{HOST}"' in text and 'address = "10.0.0.5"' in text
+    assert 'tls_name = "shop.internal.test"' in text
     server.forget()
     print("Init asks for what is missing on a terminal", flush=True)
 
@@ -285,7 +291,7 @@ def first_site(server):
         pair = ("--cert", str(files[0]), "--key", str(files[1]))
         assert reason in server.mirsox("certificate", "shop", *pair, expect=1), reason
     pair = ("--cert", str(cert), "--key", str(key))
-    assert "Used at the next start" in server.mirsox("certificate", *pair)
+    assert "Next: ./mirsox up" in server.mirsox("certificate", *pair)
     output = server.mirsox("check")
     assert "answers 200" in output and "Ready. Nothing was changed" in output, output
     label = f"label=com.docker.compose.project={PROJECT}"
@@ -388,6 +394,44 @@ def main(check):
             server.close()
 
 
+def second_site(server):
+    """Add a site while the first one runs. Its certificate comes before it goes live."""
+    blog = "blog.example.test"
+    sites = server.root / "config/sites.toml"
+    good = sites.read_text()
+    first = good[good.index("[[sites]]") :]
+    sites.write_text(good + first.replace('"shop"', '"blog"', 1).replace(HOST, blog))
+    text = sites.read_text().replace('origin = "blog"', 'origin = "shop"')
+    sites.write_text(text)
+    assert "FAIL    No certificate" in server.mirsox("up", expect=1)
+    # Its challenge works before the site exists.
+    challenge = "/.well-known/acme-challenge/token"
+    assert server.plain(challenge, host=blog)[2] == b"proof"
+    cert, key = issue(server.files, "blog", blog)
+    pair = ("--cert", str(cert), "--key", str(key))
+    assert "Next: ./mirsox up" in server.mirsox("certificate", "blog", *pair)
+    # A renewal that covers both, in the middle of an edit that is not valid yet
+    lineage = server.files / "both"
+    lineage.mkdir()
+    cert, key = issue(server.files, "both-names", HOST, blog)
+    shutil.copy(cert, lineage / "fullchain.pem")
+    shutil.copy(key, lineage / "privkey.pem")
+    environment = {"RENEWED_LINEAGE": str(lineage)}
+    before = server.served()
+    sites.write_text(text + "[[sites]]\nid = ")
+    output = server.mirsox("certificate", "--certbot", env=environment)
+    assert "Installed for shop" in output and "blog" not in output, output
+    assert server.served() != before
+    sites.write_text(text)
+    output = server.mirsox("certificate", "--certbot", env=environment)
+    assert "Installed for blog" in output and "Next: ./mirsox up" in output, output
+    output = server.mirsox("up")
+    assert f"https://{blog} answers 200" in output, output
+    server.tls = server.port("gateway", 8443)
+    assert server.visit(host=blog)[0] == server.visit()[0] == 200
+    print("A second site joins without touching the first", flush=True)
+
+
 def install(server):
     """The shortest way to a running site, for the other suites."""
     options = ("--site", "shop", "--host", HOST, "--origin", "http://shop-app:8000")
@@ -405,6 +449,7 @@ def run(server):
     first_site(server)
     port_80(server)
     renewal(server)
+    second_site(server)
 
 
 if __name__ == "__main__":
