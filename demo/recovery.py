@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ("exec", "-T", "db")
-PIN = "/policy-trust/current.json"
 # ./mirsox names the file of the production profile.
 SITES = os.getenv("WAF_SITES_FILE", "demo/sites.toml")
 
@@ -45,7 +44,7 @@ class Recovery:
         dump = dest / "waf.dump"
 
         def checkpoint():
-            return self.run("exec", "-T", "control", "cat", PIN)
+            return self.run("exec", "-T", "control", "bootstrap", "checkpoint")
 
         before = checkpoint()
         if json.loads(before)["generation"] != checksum(ROOT / SITES):
@@ -102,26 +101,10 @@ class Recovery:
             != b"0"
         ):
             raise ValueError("Restore requires an empty database")
-        # Never overwrite the trusted checkpoint, including on a repeat restore.
+        # This never overwrites a trusted checkpoint, including on a repeated restore.
         self.run(
-            "run",
-            "--rm",
-            "-T",
-            "--no-deps",
-            "--entrypoint",
-            "sh",
-            "bootstrap",
-            "-ec",
-            """cd /policy-trust
-            tmp=$(mktemp .restore.XXXXXXXX)
-            trap 'rm "$tmp"' EXIT
-            cat > "$tmp"
-            chmod 644 "$tmp"
-            if test -e current.json; then
-                cmp "$tmp" current.json || { echo 'Existing checkpoint differs' >&2; exit 1; }
-            else
-                ln "$tmp" current.json
-            fi""",
+            *("run", "--rm", "-T", "--no-deps"),
+            *("bootstrap", "bootstrap", "restore-checkpoint"),
             input=(dest / "current.json").read_bytes(),
         )
         with (dest / "waf.dump").open("rb") as src:

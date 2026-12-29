@@ -1,4 +1,5 @@
 //! One-shot startup. Only the volume ownership step needs root.
+mod checkpoint;
 mod inventory;
 mod locations;
 mod migration;
@@ -376,10 +377,12 @@ fn main() -> Result<(), ServiceError> {
         }
         [cmd] if cmd == "plan" => return migration::plan(),
         [cmd] if cmd == "revert" => return migration::revert(),
+        [cmd] if cmd == "checkpoint" => return checkpoint::show(),
+        [cmd] if cmd == "restore-checkpoint" => return checkpoint::restore(),
         [cmd] if cmd == "initialize" => return initialize(),
         [] => {}
         _ => return Err(
-            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml> | plan | revert"
+            "Usage: bootstrap check <sites.toml> <certificate directory> | inventory <sites.toml> | plan | revert | checkpoint | restore-checkpoint"
                 .into(),
         ),
     }
