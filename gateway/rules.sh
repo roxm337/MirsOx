@@ -13,7 +13,7 @@ retry=30
 wanted() {
     version=
     read -r version 2>/dev/null < "$shared/current"
-    [ -n "$version" ]
+    case $version in '' | *[!0-9a-f]*) return 1 ;; esac
 }
 
 # Switch in one step to a private copy, which the agent cannot remove during a restart.
