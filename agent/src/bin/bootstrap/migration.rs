@@ -1,7 +1,7 @@
 //! Fit stored policies to changed routes. Each change is a new revision, so the history
 //! stays complete and the signed checkpoint accepts it.
 use super::*;
-use mirsox_agent::routes::adapt;
+use mirsox_agent::routes::{adapt, uses};
 use std::fmt;
 use tokio_postgres::Transaction;
 
@@ -76,8 +76,8 @@ pub async fn changes(tx: &Transaction<'_>, plan: &Plan) -> Result<Vec<Change>, S
     Ok(changes)
 }
 
-/// Return to an earlier site file. Where the current policy no longer fits it, publish the
-/// latest earlier policy that does. The history only grows, so the signed checkpoint holds.
+/// Return to an earlier site file. Each policy that no longer fits it gets a new revision, so
+/// the history only grows and the signed checkpoint holds.
 #[tokio::main(flavor = "current_thread")]
 pub async fn revert() -> Result<(), ServiceError> {
     let plan = mounted()?;
@@ -87,69 +87,94 @@ pub async fn revert() -> Result<(), ServiceError> {
     tx.query_one("SELECT pg_advisory_xact_lock(29240)", &[])
         .await?;
     for (site, initial) in plan.deployment.sites.iter().zip(&plan.initial) {
-        let initial: Policy = serde_json::from_value(initial.clone())?;
         let rows = tx
             .query(
                 "SELECT revision,policy FROM revisions WHERE site=$1 ORDER BY revision DESC",
                 &[&site.id],
             )
             .await?;
-        let stored = rows.iter().map(|row| (row.get(0), row.get(1)));
-        let Some((latest, found, policy)) = fitting(stored, site, &initial)? else {
+        let stored: Vec<(i64, Value)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        let initial: Policy = serde_json::from_value(initial.clone())?;
+        let Some((policy, detail)) = returned(&stored, site, initial)? else {
             continue;
         };
-        let detail = format!("Restored from revision {found}, to fit the earlier site file");
+        let revision = stored[0].0 + 1;
         tx.execute(
             "INSERT INTO revisions(site,revision,policy) VALUES($1,$2,$3)",
-            &[&site.id, &(latest + 1), &policy],
+            &[&site.id, &revision, &policy],
         )
         .await?;
         tx.execute(
             "INSERT INTO audit(site,operation,subject,detail) VALUES($1,'Policy saved',$2,$3)",
-            &[&site.id, &format!("Revision {}", latest + 1), &detail],
+            &[&site.id, &format!("Revision {revision}"), &detail],
         )
         .await?;
-        println!("{}   revision {}   {detail}", site.id, latest + 1);
+        println!("{}   revision {revision}   {detail}", site.id);
     }
     tx.commit().await?;
     Ok(())
 }
 
-/// The latest revision, and the newest one that fits the routes of the site exactly.
-/// None if the latest can be adapted, because bootstrap does that itself.
-fn fitting(
-    stored: impl Iterator<Item = (i64, Value)>,
+/// The policy for an earlier site file, or None if the newest one fits as it is. The newest
+/// policy is kept where possible. A route that returns gets the last limit that it had, and
+/// rules that it had then are named, because they do not return.
+fn returned(
+    stored: &[(i64, Value)],
     site: &Site,
-    initial: &Policy,
-) -> Result<Option<(i64, i64, Value)>, ServiceError> {
-    let mut latest = None;
-    for (revision, raw) in stored {
-        let newest = *latest.get_or_insert(revision);
-        let Ok(mut policy) = serde_json::from_value::<Policy>(raw) else {
-            continue;
-        };
-        let Ok(changes) = adapt(&mut policy, site, &initial.quotas) else {
-            continue;
-        };
-        if revision == newest {
-            return Ok(None);
+    initial: Policy,
+) -> Result<Option<(Value, String)>, ServiceError> {
+    let history: Vec<(i64, Policy)> = stored
+        .iter()
+        .filter_map(|(revision, raw)| Some((*revision, serde_json::from_value(raw.clone()).ok()?)))
+        .collect();
+    let Some((newest, _)) = stored.first() else {
+        return Ok(None);
+    };
+    let mut limits = initial.quotas;
+    for (_, policy) in history.iter().rev() {
+        limits.extend(policy.quotas.iter().map(|(id, limit)| (id.clone(), *limit)));
+    }
+    if let Some((revision, present)) = history.first()
+        && revision == newest
+    {
+        let mut lost = Vec::new();
+        for route in &site.routes {
+            let had = |(_, policy): &&(i64, Policy)| policy.quotas.contains_key(&route.id);
+            if !present.quotas.contains_key(&route.id)
+                && let Some((revision, former)) = history.iter().find(had)
+            {
+                let uses = uses(former, &route.id).join(" and ");
+                if !uses.is_empty() {
+                    lost.push(format!(
+                        "{} returns without the {uses} of revision {revision}",
+                        route.id
+                    ));
+                }
+            }
         }
-        if changes.is_empty()
+        let mut policy: Policy = serde_json::from_value(stored[0].1.clone())?;
+        if let Ok(mut changes) = adapt(&mut policy, site, &limits)
             && let Ok(policy) = validate(policy, site)
         {
-            return Ok(Some((newest, revision, policy)));
+            changes.extend(lost);
+            let detail = format!("Earlier site file: {}", changes.join(", "));
+            return Ok((!changes.is_empty()).then_some((policy, detail)));
         }
     }
-    match latest {
-        // A new site gets its initial policy.
-        None => Ok(None),
-        Some(_) => Err(format!(
-            "Site {}: no stored policy fits this site file. Publish one without the rules \
-             of the changed routes first",
-            site.id
-        )
-        .into()),
+    // Rules or browser protection of a route that is gone. Use the last policy that fits.
+    for (revision, policy) in history {
+        let exact = policy.quotas.len() == site.routes.len();
+        if exact && let Ok(policy) = validate(policy, site) {
+            let detail = format!("Restored from revision {revision}, to fit the earlier site file");
+            return Ok(Some((policy, detail)));
+        }
     }
+    Err(format!(
+        "Site {}: no stored policy fits this site file. Publish one without the rules of the \
+         changed routes first",
+        site.id
+    )
+    .into())
 }
 
 /// Report what the mounted site file would change. Writes nothing.
@@ -184,39 +209,57 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn site() -> Site {
+        serde_json::from_value(json!({"id":"shop","host":"shop.test",
+            "routes":[{"id":"login","path":"/login"},{"id":"pages","path":"/"}]}))
+        .unwrap()
+    }
+
+    /// A policy with one route besides `pages`, and a rule on it.
+    fn policy(route: &str, requests: u32, rule: bool) -> Value {
+        let rules = json!([{"id":"deny","action":"block","route":route}]);
+        json!({"filters":{},"rules":if rule {rules} else {json!([])},"quotas":{
+            route:{"requests":requests,"seconds":60},"pages":{"requests":100,"seconds":60}}})
+    }
+
+    fn find(stored: &[(i64, Value)]) -> Result<Option<(Value, String)>, ServiceError> {
+        let initial = serde_json::from_value(policy("login", 50, false)).unwrap();
+        returned(stored, &site(), initial)
+    }
+
     #[test]
-    fn an_earlier_site_file_gets_the_newest_policy_that_fits() {
-        let policy = |route: &str, requests: u32, rule: Option<&str>| {
-            let rules: Vec<_> = rule
-                .iter()
-                .map(|route| json!({"id":"deny","action":"block","route":route}))
-                .collect();
-            json!({"filters":{},"rules":rules,
-                "quotas":{route:{"requests":requests,"seconds":60}}})
-        };
-        let site: Site = serde_json::from_value(json!({
-            "id":"shop","host":"shop.test","routes":[{"id":"login","path":"/"}]
-        }))
-        .unwrap();
-        let initial: Policy = serde_json::from_value(policy("login", 1, None)).unwrap();
-        let find = |stored: Vec<(i64, Value)>| fitting(stored.into_iter(), &site, &initial);
-        // The route is called signin now, and a rule uses that name.
-        let renamed = (4, policy("signin", 9, Some("signin")));
-        let former = (3, policy("login", 7, Some("login")));
-        let first = (1, policy("login", 5, None));
-        let history = vec![renamed.clone(), former.clone(), first];
-        let (latest, found, restored) = find(history).unwrap().unwrap();
-        assert_eq!((latest, found), (4, 3));
+    fn a_renamed_route_with_rules_gets_the_last_policy_that_fits() {
+        let renamed = (4, policy("signin", 9, true));
+        let former = (3, policy("login", 7, true));
+        let first = (1, policy("login", 5, false));
+        let (restored, detail) = find(&[renamed.clone(), former.clone(), first])
+            .unwrap()
+            .unwrap();
+        assert!(detail.starts_with("Restored from revision 3"), "{detail}");
         assert_eq!(restored["quotas"]["login"]["requests"], 7);
         assert_eq!(restored["rules"][0]["route"], "login");
-        // Bootstrap can adapt or keep these by itself.
-        assert!(
-            find(vec![(4, policy("signin", 9, None))])
-                .unwrap()
-                .is_none()
-        );
-        assert!(find(vec![former]).unwrap().is_none());
-        assert!(find(vec![]).unwrap().is_none());
-        assert!(find(vec![renamed]).is_err());
+        assert!(find(&[former]).unwrap().is_none());
+        assert!(find(&[]).unwrap().is_none());
+        assert!(find(&[renamed]).is_err());
+    }
+
+    #[test]
+    fn a_returning_route_keeps_its_last_limit_and_names_lost_rules() {
+        let renamed = (4, policy("signin", 9, false));
+        let strict = (3, policy("login", 5, true));
+        let loose = (2, policy("login", 60, false));
+        let (adapted, detail) = find(&[renamed.clone(), strict, loose]).unwrap().unwrap();
+        assert_eq!(adapted["quotas"]["login"]["requests"], 5);
+        assert_eq!(adapted["quotas"].as_object().unwrap().len(), 2);
+        for text in [
+            "signin removed",
+            "login added with 5 requests per 60 s",
+            "login returns without the rule deny of revision 3",
+        ] {
+            assert!(detail.contains(text), "{detail}");
+        }
+        // A route that never had a policy gets the limit in the site file.
+        let (adapted, _) = find(&[renamed]).unwrap().unwrap();
+        assert_eq!(adapted["quotas"]["login"]["requests"], 50);
     }
 }

@@ -3,7 +3,7 @@ use crate::{Budget, Policy, Route, Site};
 use std::collections::{HashMap, HashSet};
 
 /// The rules and protection that name a route.
-fn uses(policy: &Policy, id: &str) -> Vec<String> {
+pub fn uses(policy: &Policy, id: &str) -> Vec<String> {
     let rules = policy
         .rules
         .iter()
