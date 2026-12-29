@@ -108,6 +108,14 @@ def ready():
         raise Problem("Run ./mirsox init first")
 
 
+def provision():
+    """Create the secrets that are missing. An update can need new ones."""
+    for name in ("db_password", "metrics/token"):
+        if not (RUNTIME / name).exists():
+            replace(RUNTIME / name, secrets.token_hex(32) + "\n", 0o444)
+    run(sys.executable, "demo/service_secrets.py")
+
+
 # init
 
 
@@ -245,10 +253,7 @@ def init(args):
         sites = first_site(args)
     else:
         sites = (ROOT / "deploy/sites.example.toml").read_text()
-    for name in ("db_password", "metrics/token"):
-        if not (RUNTIME / name).exists():
-            replace(RUNTIME / name, secrets.token_hex(32) + "\n", 0o444)
-    run(sys.executable, "demo/service_secrets.py")
+    provision()
     override = ROOT / "compose.override.yaml"
     if args.adopt and override.exists() and not args.network:
         # Compose reads this file by itself only without COMPOSE_FILE.
@@ -557,6 +562,7 @@ def stores():
 
 
 def start():
+    provision()
     compose("up", "-d", "--no-build", "--wait", "db")
     # Refuses a site file that the stored policies do not fit, while everything still runs.
     bootstrap("plan")
