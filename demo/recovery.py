@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DB = ("exec", "-T", "db")
 PIN = "/policy-trust/current.json"
+# ./mirsox names the file of the production profile.
+SITES = os.getenv("WAF_SITES_FILE", "demo/sites.toml")
 
 
 def checksum(file):
@@ -21,10 +23,10 @@ def checksum(file):
 
 
 def identity():
-    return {
-        name: checksum(ROOT / name)
-        for name in ("demo/sites.toml", ".runtime/policy_verify", ".runtime/client_key")
-    }
+    names = (".runtime/policy_verify", ".runtime/client_key")
+    # One name for both profiles, so that a backup of the demo profile fits the other.
+    sites = {"demo/sites.toml": checksum(ROOT / SITES)}
+    return sites | {name: checksum(ROOT / name) for name in names}
 
 
 class Recovery:
@@ -46,8 +48,8 @@ class Recovery:
             return self.run("exec", "-T", "control", "cat", PIN)
 
         before = checkpoint()
-        if json.loads(before)["generation"] != checksum(ROOT / "demo/sites.toml"):
-            raise ValueError("Running configuration differs from demo/sites.toml")
+        if json.loads(before)["generation"] != checksum(ROOT / SITES):
+            raise ValueError(f"Running configuration differs from {SITES}")
         with dump.open("xb") as out:
             self.run(
                 *DB,
@@ -71,7 +73,7 @@ class Recovery:
         with dump.open("rb") as src:
             self.run(*DB, "pg_restore", "--list", stdin=src, stdout=subprocess.DEVNULL)
         (dest / "current.json").write_bytes(before)
-        (dest / "sites.toml").write_bytes((ROOT / "demo/sites.toml").read_bytes())
+        (dest / "sites.toml").write_bytes((ROOT / SITES).read_bytes())
         manifest = {
             "identity": identity(),
             "files": {

@@ -68,6 +68,7 @@ def render(manifest):
             parameters="" if site["path_parameters"] else guard,
             locations=places,
         )
+        text += fill("http.conf", host=site["host"])
     return text
 
 
@@ -180,6 +181,11 @@ class Config(unittest.TestCase):
             ("ssl_reject_handshake on;", "", "handshake_accepted"),
             ("return 421;", "return 200;", "default_answer"),
             ("return 421;", "return 421; if ($arg_x) {}", "default_answer"),
+            ("listen 8080 default_server;", "listen 80;", "missing_listener"),
+            ("location / { return 421; }", "", "missing_location"),
+            ("location / { return 421; }", "return 200;", "server_answer"),
+            ("location / { return 421; }", "location / { root /; }", "local_answer"),
+            ("root /acme;", "root /;", "challenge_files"),
             ("return 421;", "return 421; listen 8080;", "extra_listener"),
             (
                 "include /rendered/sites.conf;",
@@ -252,8 +258,14 @@ class Config(unittest.TestCase):
 
     def test_listeners_are_the_same_on_ipv6(self):
         files = dump(self.manifest)
-        default = {"/rendered/ipv6_default.inc": "listen [::]:8443 ssl default_server;"}
-        site = {"/rendered/ipv6_site.inc": "listen [::]:8443 ssl;"}
+        default = {
+            "/rendered/ipv6_default.inc": "listen [::]:8443 ssl default_server;",
+            "/rendered/ipv6_http_default.inc": "listen [::]:8080 default_server;",
+        }
+        site = {
+            "/rendered/ipv6_site.inc": "listen [::]:8443 ssl;",
+            "/rendered/ipv6_http.inc": "listen [::]:8080;",
+        }
         self.assertEqual(self.problems(files | default | site), set())
         self.assertEqual(self.problems(files | default), {"listener"})
         self.assertEqual(self.problems(files | site), {"extra_listener"})
@@ -355,6 +367,27 @@ class Config(unittest.TestCase):
                 changed = {**files, name: example.replace(old, new)}
                 self.assertEqual(self.problems(changed), {"undeclared_rules"})
 
+    def test_port_80_never_reaches_an_application(self):
+        files = dump(self.manifest)
+        name = "/rendered/sites.conf"
+        redirect = "location / { return 308 https://shop.test$request_uri; }"
+        for old, new, problem in (
+            (redirect, "location / { proxy_pass http://x; }", "forwarding_listener"),
+            ("https://shop.test$", "https://$host$", "redirect"),
+            ("return 308 https://shop.test", "return 308 http://shop.test", "redirect"),
+            (redirect, redirect + " location /x { root /; }", "undeclared_location"),
+            (redirect, "", "missing_location"),
+            ("root /acme;", "root /;", "challenge_files"),
+            ("disable_symlinks on;", "", "challenge_files"),
+            ("root /acme;", "root /acme; autoindex on;", "challenge_files"),
+            ("listen 8080;", "listen 8080; listen 8081;", "listener"),
+            ("listen 8080;", "listen 8080; return 200;", "server_answer"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, files[name])
+                changed = {**files, name: files[name].replace(old, new)}
+                self.assertIn(problem, self.problems(changed))
+
     def test_engine_without_rules_is_found(self):
         files = dump(self.manifest)
         files["/etc/nginx/conf.d/modsecurity.conf"] = "modsecurity on;\n"
@@ -375,7 +408,7 @@ class Config(unittest.TestCase):
             shop["client_identity"] = identity
             files = dump(self.manifest)
             files["/rendered/sites.conf"] = files["/rendered/sites.conf"].replace(
-                "server_name shop.test;", "server_name shop.test;" + lines
+                "server_name shop.test;", "server_name shop.test;" + lines, 1
             )
             self.assertEqual(self.problems(files), problems)
 
@@ -509,7 +542,7 @@ class Report(unittest.TestCase):
         self.assertEqual(result["images"]["agent"]["digest"], "sha256:" + "0" * 64)
         # The run uses IPv4, so the report must not claim anything about IPv6.
         idle = [line["match"] for line in result["matrix"] if not line["requests"]]
-        self.assertEqual(idle, ["[::]:8443"])
+        self.assertEqual(idle, ["[::]:8443", "[::]:8080"])
 
     def test_empty_input_fails(self):
         self.run_.records = {}

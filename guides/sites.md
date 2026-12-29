@@ -1,5 +1,7 @@
 # Configure sites
 
+With the [production profile](production.md), edit `config/sites.toml` where this guide says `demo/sites.toml`, and apply changes with `./mirsox check` and `./mirsox up`.
+
 Add your own applications, certificates and routes, and pass on the right client address.
 
 ## The demo sites

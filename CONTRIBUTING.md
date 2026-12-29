@@ -41,7 +41,7 @@ Run the fast checks before every commit.
 (cd agent && cargo fmt --check)
 (cd agent && cargo clippy --locked --all-targets -- -D warnings)
 (cd agent && cargo test --locked)
-uvx ruff check demo
+uvx ruff check demo mirsox
 python3 -m unittest discover -s demo -p 'test_*.py'
 ```
 
@@ -66,6 +66,9 @@ uv run --frozen python demo/verify.py
 | `verify_telemetry.py` | Lost events, warnings, Redis monitoring, health checks and private data in logs and backups |
 | `verify_privileges.py` | Database and Redis permissions, signed policies |
 | `verify_recovery.py` | Backup and restore |
+| `verify_production.py` | A clean production install, certificates and port 80 |
+| `verify_rollback.py` | Changes that fail, rollback across renamed routes and a restore |
+| `verify_adoption.py` | Moving an installation from the demo profile |
 | `verify_ingress.py` | The [acceptance matrix](guides/ingress.md#acceptance-check): every route class, protocol and refusal, reconciled by request |
 
 GitHub runs all of them on every pull request.

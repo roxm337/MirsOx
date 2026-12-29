@@ -1,5 +1,19 @@
 {
   "generation": "f79a7bada15a98cd20e3220bc70c4eda47c625b09f65ef056d91b9fc55338b0c",
+  "http": [
+    {
+      "action": "static_file",
+      "class": "certificate_challenge",
+      "match": "^~ /.well-known/acme-challenge/",
+      "owner": "gateway"
+    },
+    {
+      "action": "308",
+      "class": "redirect",
+      "match": "/",
+      "owner": "gateway"
+    }
+  ],
   "listeners": [
     {
       "action": "reject_handshake_or_421",
@@ -10,6 +24,27 @@
     {
       "action": "reject_handshake_or_421",
       "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
+      "action": "static_file",
+      "bind": "8080",
+      "class": "certificate_challenge",
+      "match": "^~ /.well-known/acme-challenge/",
+      "owner": "gateway"
+    },
+    {
+      "action": "421",
+      "bind": "8080",
+      "class": "local_reject",
+      "match": "/",
+      "owner": "gateway"
+    },
+    {
+      "action": "421",
+      "bind": "[::]:8080",
       "class": "default_reject",
       "owner": "gateway",
       "requires": "ipv6"
@@ -138,5 +173,5 @@
       "site": "shop"
     }
   ],
-  "sites_conf_sha256": "d9f8f7654ecec9e98f0a68350d4ea4ec1c40e878900173f4fa9a26cb1a2e9a7f"
+  "sites_conf_sha256": "b9aec9fa8cb4f0eafcc6f95b664e99f41522b46d1839a24e08daf7e9ec0e8298"
 }

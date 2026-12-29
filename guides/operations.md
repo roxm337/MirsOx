@@ -4,6 +4,8 @@ Upgrades, monitoring, warnings, failures, overload limits, and backup and restor
 
 ## Upgrade or redeploy
 
+These steps are for the demo profile. With the production profile, see [Update MirsOx](production.md#update-mirsox).
+
 When changing the gateway template, upgrading from the Python services or editing `demo/sites.toml`, recreate the gateway along with the application services. The deployment generation now hashes the TOML file bytes, so even a comment change requires a matching gateway reload. These commands preserve the database and Redis volumes.
 
 ```sh
@@ -47,6 +49,7 @@ The control service checks these conditions every five seconds and never needs P
 | `collector`, `gateway` | No recent status from the collector, or the gateway is not ready |
 | `ban_store`, `quota_store` | That Redis server does not answer |
 | `ban_store_full` | The ban store uses over 90% of its memory. New bans fail when it is full. |
+| `certificate` | The certificate that visitors of a site get ends within 14 days, or has ended. [Renew it](production.md#renew-certificates). |
 | `crs_exceptions` | The latest [CRS exceptions](policies.md#correct-a-false-block) could not be loaded, or have waited for over 90 seconds. The former ones still apply. The gateway or agent log has the reason. |
 | `quota_evictions`, `quota_reset` | Quotas were forgotten because the store was full or restarted |
 
@@ -195,6 +198,8 @@ networks:
 Docker must recreate the network, so run `docker compose down` and start the stack again. Volumes stay. Then check in Traffic explorer that two IPv6 visitors from different networks have different client addresses. Limits, quotas and bans count one /64 network as one client.
 
 ## Backup and disaster recovery
+
+With the production profile, use [`./mirsox backup` and `./mirsox restore`](production.md#back-up-and-restore). They run the same steps.
 
 Back up the running deployment from the project root. Use a new directory for each backup. The command streams a PostgreSQL archive to disk, checks its directory of contents and saves the policy checkpoint, site configuration and SHA-256 checksums. Repeat the backup if a concurrent policy publication interrupts it.
 

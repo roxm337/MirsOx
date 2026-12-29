@@ -1,0 +1,25 @@
+# The sites that MirsOx protects. Nothing is enabled until you remove the comment signs.
+# After each change, run ./mirsox check and then ./mirsox up.
+# All settings: guides/sites.md
+
+# Where the application runs. Keep direct public access to it closed.
+#[origins.shop]
+#address = "10.0.0.5"            # an address, a DNS name or a container name
+#port = 8443
+#tls_name = "shop.example.com"   # the name in the application's certificate
+
+#[[sites]]
+#id = "shop"                     # permanent, used in policies and file names
+#host = "shop.example.com"       # the public name
+#origin = "shop"
+#routes = [
+#  { id = "login", path = "/login" },
+#  { id = "pages", path = "/" },
+#]
+# Watch bots first. Block them later in the console.
+#[sites.initial.filters]
+#bots = "observe"
+# Requests per visitor address, for each route. Change these later in the console.
+#[sites.initial.quotas]
+#login = { requests = 10, seconds = 60 }
+#pages = { requests = 1200, seconds = 60 }

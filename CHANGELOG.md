@@ -8,6 +8,13 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 
 ### Added
 
+**Production profile**
+
+- `./mirsox` installs MirsOx on a server without the demo applications and without shared tokens. It checks the configuration, certificates and applications before anything changes, and returns to the former configuration if a new one does not work. See [Install on a server](guides/production.md).
+- `./mirsox init --adopt` moves an installation from the demo profile and keeps its accounts, policies, bans and events.
+- Port 80 redirects to HTTPS and serves the challenge files of a certificate tool. `./mirsox certificate` loads a renewed certificate without interrupting visitors and works as a certbot deploy hook.
+- A warning 14 days before a certificate ends, based on what visitors really get.
+
 **Origins and routes**
 
 - Origins can be an IP address or a DNS name on another host, with a checked certificate name (`tls_name`) and an optional private CA file (`ca`).
@@ -57,6 +64,7 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 
 ### Fixed
 
+- A mistake in the site file is reported with its line, instead of a dump of the whole file.
 - Responses stopped by CRS are recorded as blocked with their rule, instead of as allowed traffic or application errors.
 - Large bodies that take more than half a second to inspect no longer fail with 503.
 - The gateway accepts requests again within a few seconds after a Redis outage. It could keep refusing them for a minute or more.

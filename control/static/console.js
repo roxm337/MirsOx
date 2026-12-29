@@ -787,6 +787,7 @@ function health(o, s, { feeds, resources, databases }) {
  ${pair("CRS automatic bans", site.crs_bans ? site.crs_bans.threshold + " blocks / 15 min · " + site.crs_bans.seconds + "s to " + site.crs_bans.max_seconds + "s" : "Off · observation only")}
  ${session.all_sites === false ? "" : databaseStatus(databases)}
  ${exceptionStatus(s)}
+ ${pair("Certificate ends", s.certificate_ends ? stamp(s.certificate_ends * 1000) : "No recent report")}
  ${pair("Client address", site.client_ip ? site.client_ip.header + " · " + num(site.client_ip.trusted_proxies.length) + " trusted ranges" : "Direct peer")}
  ${pathMatching(site.paths)}${clientLimits(site.client_limits)}${pair("Policy revision", s.revision)}${pair("Active bans", num(s.active_bans))}${pair("Invalid gateway records", num(o.health?.invalid))}
  ${site.routes.map((r) => pair(r.path, r.id + (r.websocket ? " · WebSocket" : " · HTTP") + " · " + (r.body_limit || site.body_limit || "1MiB") + " body")).join("")}
@@ -1659,6 +1660,10 @@ async function refresh(background = false) {
         "Gateway or policy readiness is unconfirmed. Review System health.",
       );
     problems.push(...exceptionNotice(s));
+    if (s.certificate_ends && s.certificate_ends * 1000 < Date.now() + 14 * 86400000)
+      problems.push(
+        "The certificate of this site ends " + stamp(s.certificate_ends * 1000) + ". Install a new one.",
+      );
     if (o.cutoff && ["overview", "events", "bots", "geography"].includes(page))
       problems.push(
         "Storage limit reached. This view includes only events after " +

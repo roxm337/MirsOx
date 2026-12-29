@@ -36,7 +36,7 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 
 | Method and path | Who | Purpose |
 | --- | --- | --- |
-| GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat. `exceptions.state` is `applied` when nginx runs the CRS exceptions of the policy, or `pending`, `failed` or `unknown`. `exceptions.unknown_rules` lists rules that the installed CRS version does not have. |
+| GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat. `exceptions.state` is `applied` when nginx runs the CRS exceptions of the policy, or `pending`, `failed` or `unknown`. `exceptions.unknown_rules` lists rules that the installed CRS version does not have. `certificate_ends` is the Unix time in seconds at which the certificate that visitors get ends. |
 | PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs, and `policy.crs` holds [CRS exceptions](policies.md#correct-a-false-block). |
 | GET /revisions | Viewer | List the last 50 revision numbers and publication times |
 | GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration, fitted to the current routes. `route_changes` lists the differences. If `restorable` is false, it gives the reason and `policy` is the stored text. |

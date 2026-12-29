@@ -1,5 +1,8 @@
 # Secrets, keys and backups
 .runtime/
+
+# Your production settings, written by ./mirsox init
+config/
 .env
 .env.*
 *.pem

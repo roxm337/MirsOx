@@ -233,9 +233,12 @@ class Comparison:
         listeners = self.manifest["listeners"]
         # A host without IPv6 has no such listener. Once one server has it, all must.
         extra = {e["bind"] for e in listeners if "requires" in e} & used
-        self.public = ["8443", *sorted(extra)]
+        self.public = {
+            port: [port, *(bind for bind in extra if bind == "[::]:" + port)]
+            for port in ("8443", "8080")
+        }
         for listener in sorted({e["bind"] for e in listeners if "requires" not in e}):
-            default = listener == "8443"
+            default = listener in self.public
             found = [
                 s
                 for s in remaining
@@ -251,10 +254,17 @@ class Comparison:
         for site in self.manifest["sites"]:
             name = site["host"]
             found = [s for s in remaining if last("server_name", s.block) == [name]]
-            self.check(site["site"], "server", "missing_server", len(found) == 1)
-            for server in found:
-                remaining.remove(server)
-                self.site(site, server.block)
+            for port, compare_with in (("8443", self.site), ("8080", self.plain)):
+                same = [
+                    server
+                    for server in found
+                    if any(i.args[0] == port for i in every(server.block, "listen"))
+                ]
+                label = "server" if port == "8443" else "port 80"
+                self.check(site["site"], label, "missing_server", len(same) == 1)
+                for server in same:
+                    remaining.remove(server)
+                    compare_with(site, server.block)
         for _ in remaining:
             self.check("gateway", "server", "undeclared_server", False)
         return self.findings
@@ -311,18 +321,23 @@ class Comparison:
             for e in self.manifest["listeners"]
             if e["bind"] == bind and "match" in e
         }
-        ssl = ["ssl", "default_server"]
-        expected = [[bind]] if declared else [[b, *ssl] for b in self.public]
+        options = {"8443": ["ssl", "default_server"], "8080": ["default_server"]}
+        expected = [[b, *options.get(bind, [])] for b in self.public.get(bind, [bind])]
         listens = [item.args for item in every(server, "listen")]
         self.check("gateway", bind, "extra_listener", listens == expected)
-        if not declared:
+        if bind == "8080":
+            answers = self.local(server, "return|error_page|if")
+            self.check("gateway", bind, "server_answer", not answers)
+        elif not declared:
             self.protocols("gateway", bind, server)
             rejects = last("ssl_reject_handshake", server) == ["on"]
             self.check("gateway", bind, "handshake_accepted", rejects)
             answer = last("return", server) == ["421"] and not every(server, "if")
             self.check("gateway", bind, "default_answer", answer)
         for match, entry, place in self.places("gateway", server, declared):
-            if entry["action"] == "request_counter":
+            if entry["class"] == "certificate_challenge":
+                self.challenge("gateway", bind + " " + match, place)
+            elif entry["action"] == "request_counter":
                 counts = every(place, "stub_status") and not self.passes(place)
                 served = bool(counts) and not self.local(place)
                 self.check("gateway", match, "health_target", served)
@@ -376,7 +391,7 @@ class Comparison:
     def site(self, site, server):
         name = site["site"]
         listens = [item.args for item in every(server, "listen")]
-        expected = [[bind, "ssl"] for bind in self.public]
+        expected = [[bind, "ssl"] for bind in self.public["8443"]]
         self.check(name, "server", "listener", listens == expected)
         self.protocols(name, "server", server)
         self.check(name, "server", "server_target", not self.passes(server))
@@ -430,6 +445,37 @@ class Comparison:
                 self.handler(name, match, place)
             else:
                 self.answer(name, match, entry, place)
+
+    def plain(self, site, server):
+        """Port 80 may only redirect to HTTPS or serve certificate challenges."""
+        name, label = site["site"], "port 80"
+        listens = [item.args for item in every(server, "listen")]
+        self.check(
+            name, label, "listener", listens == [[b] for b in self.public["8080"]]
+        )
+        inner = [item.name for item in nested(server)]
+        quiet = not self.passes(server) and not self.passes(nested(server))
+        self.check(name, label, "forwarding_listener", quiet)
+        answers = self.local(server, "return|error_page|if")
+        self.check(name, label, "server_answer", not answers and "if" not in inner)
+        for match, entry, place in self.places(
+            name, server, {e["match"]: e for e in self.manifest["http"]}
+        ):
+            if entry["class"] == "redirect":
+                target = ["308", f"https://{site['host']}$request_uri"]
+                same = [i.args for i in place] == [target] and place[0].name == "return"
+                self.check(name, label + " " + match, "redirect", same)
+            else:
+                self.challenge(name, label + " " + match, place)
+
+    def challenge(self, site, match, place):
+        """Files of a certificate tool, from one folder and without following links."""
+        same = {item.name: item.args for item in place} == {
+            "root": ["/acme"],
+            "disable_symlinks": ["on"],
+            "default_type": ["text/plain"],
+        }
+        self.check(site, match, "challenge_files", same)
 
     def guard(self, site, server):
         name, host = site["site"], site["host"]

@@ -52,6 +52,8 @@ pub struct Snapshot {
     pub redis_limit: Option<u64>,
     pub cache: Option<StoreStats>,
     pub limits: Option<StoreStats>,
+    /// When the first certificate of any site ends.
+    pub certificate_ends: Option<u64>,
     pub pool_busy: usize,
     pub pool_max: usize,
     pub pool_waiting: usize,
@@ -151,16 +153,25 @@ async fn postgres(app: &App) -> Api<(f64, Option<Sample>)> {
     Ok((start.elapsed().as_secs_f64(), sample))
 }
 
-async fn ban_store(app: &App) -> Api<(StoreStats, Option<Sample>)> {
+/// The end of the certificate of each site, as the gateway reported it.
+pub fn certificate_ends(raw: Option<String>) -> std::collections::BTreeMap<String, u64> {
+    raw.and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+type BanStore = (StoreStats, Option<Sample>, Option<u64>);
+async fn ban_store(app: &App) -> Api<BanStore> {
     let start = Instant::now();
-    let (raw, info): (Option<String>, String) = redis::pipe()
+    let (raw, ends, info): (Option<String>, Option<String>, String) = redis::pipe()
         .get("waf:v1:system:resources")
+        .get("waf:v1:system:certificates")
         .cmd("INFO")
         .query_async(&mut app.0.cache.clone())
         .await?;
     Ok((
         app.0.resources.stats(Store::Cache, &info, start.elapsed()),
         raw.and_then(|s| serde_json::from_str(&s).ok()),
+        certificate_ends(ends).into_values().min(),
     ))
 }
 
@@ -205,10 +216,10 @@ pub async fn snapshot(app: &App) -> Snapshot {
         .and_then(Result::ok)
         .map(|(s, c)| (Some(s), c))
         .unwrap_or_default();
-    let (cache_stats, agent) = cache
+    let (cache_stats, agent, certificate_ends) = cache
         .ok()
         .and_then(Result::ok)
-        .map(|(stats, agent)| (Some(stats), agent))
+        .map(|(stats, agent, ends)| (Some(stats), agent, ends))
         .unwrap_or_default();
     let measured = now();
     // This status must remain visible while PostgreSQL is offline.
@@ -227,6 +238,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         buffer,
         collection,
         measured,
+        certificate_ends,
         postgres_seconds,
         redis_seconds: store.map(|s| s.seconds),
         redis_bytes: store.and_then(|s| s.bytes),

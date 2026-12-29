@@ -25,19 +25,22 @@ pub async fn get_site(State(app): State<App>, Path(id): Path<String>) -> Api {
         .await?;
     let revision: i64 = row.get(0);
     let policy = normalize(row.get(1), site)?;
-    let stats: redis::RedisResult<(Option<i64>, Option<i64>, Option<String>)> = redis::pipe()
+    type Stats = (Option<i64>, Option<i64>, Option<String>, Option<String>);
+    let stats: redis::RedisResult<Stats> = redis::pipe()
         .get(format!("waf:v1:{id}:applied"))
         .cmd("ZCOUNT")
         .arg(format!("waf:v1:{id}:active"))
         .arg(bans::seconds())
         .arg("+inf")
         .get("waf:v1:system:exceptions")
+        .get("waf:v1:system:certificates")
         .query_async(&mut app.0.cache.clone())
         .await;
-    let (agent_revision, active_bans, exceptions) = stats.unwrap_or_default();
+    let (agent_revision, active_bans, exceptions, ends) = stats.unwrap_or_default();
+    let ends = resources::certificate_ends(ends);
     let exception_state = exception_state(exceptions, &id, &policy);
     Ok(Json(
-        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans,"exceptions":exception_state}),
+        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans,"exceptions":exception_state,"certificate_ends":ends.get(&id)}),
     ))
 }
 

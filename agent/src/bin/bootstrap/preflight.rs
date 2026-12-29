@@ -47,8 +47,8 @@ pub fn candidate(raw: &str) -> Result<super::Plan, ServiceError> {
 
 pub fn check(file: &str, directory: &str) -> Result<(), ServiceError> {
     let raw = fs::read_to_string(file)?;
-    let config: Config = toml::from_str(&raw)?;
     let plan = candidate(&raw)?;
+    let config: Config = toml::from_str(&raw)?;
     for site in config.sites {
         let origin = &config.origins[&site.origin];
         let cert = format!("{directory}/{}.crt", site.id);

@@ -66,7 +66,7 @@ The log does not record source addresses, because the service sees only Docker's
 
 ## Turn off shared tokens
 
-**Shared tokens remain enabled by default** and give installation-wide access without a second factor. Turn them off in this order.
+**The demo profile has shared tokens enabled.** The [production profile](production.md) has none, so skip this section there. The tokens give installation-wide access without a second factor. Turn them off in this order.
 
 1. Enroll the owner and sign in to the console once.
 2. Move Prometheus to the [metrics credential](operations.md#prometheus), and move other API clients to named accounts.
