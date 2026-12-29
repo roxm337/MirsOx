@@ -52,6 +52,17 @@ def eventually(probe, timeout=30):
     raise TimeoutError("Service or policy did not become ready")
 
 
+# nginx also has the script that loads CRS exceptions as a child process.
+WORKERS = (
+    "for p in $(cat /proc/1/task/1/children); do"
+    " if grep -qs 'nginx: worker' /proc/$p/cmdline; then echo $p; fi; done"
+)
+
+
+def workers():
+    return set(compose("exec", "-T", "gateway", "sh", "-c", WORKERS).split())
+
+
 def run():
     port = int(compose("port", "gateway", "8443").split(":")[-1])
     admin = int(compose("port", "control", "8000").split(":")[-1])

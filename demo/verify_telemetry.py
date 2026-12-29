@@ -10,7 +10,16 @@ import urllib.request
 from pathlib import Path
 
 from recovery import Recovery
-from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, compose, eventually
+from verify import (
+    COMPOSE_FILES,
+    ENV,
+    PROJECT,
+    ROOT,
+    WORKERS,
+    compose,
+    eventually,
+    workers,
+)
 
 PAYLOAD = '{"input":"<script>alert(1)</script>"}'
 TYPED = ["-H", "Content-Type: application/json", "-d"]
@@ -85,11 +94,6 @@ def restart(service):
         check=True,
         stdout=subprocess.DEVNULL,
     )
-
-
-def workers():
-    children = raw("exec", "-T", "gateway", "cat", "/proc/1/task/1/children")
-    return set(children.split())
 
 
 def new_workers():
@@ -264,7 +268,7 @@ def coverage():
     assert metric("waf_gateway_requests_total") == total
 
     # nginx counts a readiness check that it answers too late. That is not a lost record.
-    stall = "set -- $(cat /proc/1/task/1/children); kill -STOP $@; sleep 7; kill -CONT $@"
+    stall = f"set -- $({WORKERS}); kill -STOP $@; sleep 7; kill -CONT $@"
     raw("exec", "-T", "gateway", "sh", "-c", stall)
     assert curl("/after-stall") == 200
     eventually(lambda: resources()["collection"]["coverage"]["requests"] > total)
