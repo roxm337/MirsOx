@@ -1,0 +1,81 @@
+# The integration suites, on an image that another workflow built.
+name: Suites
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: An image with its digest. Empty for the artifact of the same run.
+        type: string
+        default: ""
+      runner:
+        type: string
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  suite:
+    name: ${{ matrix.check }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - verify
+          - verify_proxy
+          - verify_accounts
+          - verify_buffer
+          - verify_privileges
+          - verify_recovery
+          - verify_ingress
+          - verify_access
+          - verify_routes
+          - verify_telemetry
+          - verify_exceptions
+          - verify_rules
+          - verify_loader
+          - verify_production
+          - verify_rollback
+          - verify_adoption
+          - verify_update
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: ${{ !inputs.image }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load the image of this run
+        if: ${{ !inputs.image }}
+        run: gunzip -c image.tar.gz | docker load
+      - name: Download the image by its digest
+        if: ${{ inputs.image }}
+        env:
+          IMAGE: ${{ inputs.image }}
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --quiet "$IMAGE"
+          docker tag "$IMAGE" mirsox-agent:dev
+      - name: Prepare
+        run: ./demo/init.sh
+      - name: Run ${{ matrix.check }}
+        env:
+          CHECK: ${{ matrix.check }}
+          WAF_INGRESS_REPORT: ${{ runner.temp }}/ingress-report.json
+        run: uv run --frozen python "demo/$CHECK.py"
+      # Request IDs, route IDs, statuses and digests. No addresses or request content.
+      - name: Upload the ingress report
+        if: ${{ !cancelled() && matrix.check == 'verify_ingress' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ingress-report-${{ inputs.runner }}
+          path: ${{ runner.temp }}/ingress-report.json
+          if-no-files-found: error
+          retention-days: 30
