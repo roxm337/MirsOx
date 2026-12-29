@@ -1,0 +1,214 @@
+# A version tag builds one image, tests exactly that image, and prepares a signed draft
+# release. Nothing reaches users until a person publishes the draft.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  IMAGE: ghcr.io/roxm337/mirsox
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Compare the tag with the code and the changelog
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          base=${version%%-*}
+          grep -qx "version = \"$base\"" agent/Cargo.toml
+          # A release candidate can still have its changes under Unreleased.
+          [ "$version" != "$base" ] || grep -q "^## \[$base\] - " CHANGELOG.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require a commit of main that passed every check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" = 0 ]; then
+            echo "::error::Tag a commit of main whose checks have passed"
+            exit 1
+          fi
+
+  image:
+    name: Build for ${{ matrix.platform }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - {platform: amd64, runner: ubuntu-24.04}
+          - {platform: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and store the image by its digest
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build agent --platform "linux/${{ matrix.platform }}" \
+            --provenance=false --metadata-file built.json \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
+          jq -er '."containerimage.digest"' built.json > "${{ matrix.platform }}.digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.platform }}
+          path: ${{ matrix.platform }}.digest
+          retention-days: 1
+
+  index:
+    name: Join both platforms
+    needs: [version, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    outputs:
+      image: ${{ steps.index.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+      - id: index
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Two tags can name the same commit, so the commit is not enough.
+          tag="$IMAGE:candidate-${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create -t "$tag" \
+            "$IMAGE@$(cat amd64.digest)" "$IMAGE@$(cat arm64.digest)"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er .digest)
+          echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+
+  suites:
+    name: Suites on ${{ matrix.runner }}
+    needs: index
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    uses: ./.github/workflows/suites.yml
+    with:
+      image: ${{ needs.index.outputs.image }}
+      runner: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+
+  scan:
+    name: Scan for ${{ matrix.platform }}
+    needs: index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      matrix:
+        platform: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          TOKEN: ${{ github.token }}
+          TESTED: ${{ needs.index.outputs.image }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ./deploy/scan.sh "registry:$TESTED" "linux/${{ matrix.platform }}" "mirsox-${{ matrix.platform }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parts-${{ matrix.platform }}
+          path: dist/*.spdx.json
+          retention-days: 1
+
+  draft:
+    name: Sign and draft the release
+    needs: [version, index, suites, scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TESTED: ${{ needs.index.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse a tag that moved or has a release already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The last line is the commit, also if the tag has a message.
+          commit=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME no longer names the tested commit"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME has a release already"
+            exit 1
+          fi
+      - name: Pack the archive with the tested image
+        run: ./deploy/archive.py "$VERSION" "$TESTED"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: parts-*
+          merge-multiple: true
+          path: dist
+      - id: sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/mirsox-*.tar.gz
+      - name: Verify the signature like an operator
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "dist/mirsox-$VERSION.tar.gz.sigstore.json"
+          python3 deploy/check_signature.py "dist/mirsox-$VERSION.tar.gz" "$VERSION"
+      - name: Name the tested image and draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$VERSION" "$TESTED"
+          (cd dist && sha256sum mirsox-* > SHA256SUMS)
+          kind=(--draft)
+          [ "$VERSION" = "${VERSION%%-*}" ] || kind+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${kind[@]}" \
+            --verify-tag --title "MirsOx $VERSION" --notes-file deploy/release-notes.md dist/*

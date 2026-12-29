@@ -1,6 +1,6 @@
 """Faults around CRS exceptions are shown, and never stop a site or look applied."""
 
-from verify import compose, eventually
+from verify import compose, eventually, inside
 from verify_exceptions import ARABIC, exception, run, running
 
 TEXT = {"text": ARABIC}
@@ -15,7 +15,7 @@ def unwritable(stack):
     """The agent cannot write, as on a full disk. Removing an exception must not look done."""
 
     def owner(name):
-        compose("exec", "-T", "-u", "0", "agent", "chown", name, "/run/waf/crs")
+        inside("agent", f"chown {name} /run/waf/crs", user="0")
 
     stack.publish([exception("json.text")])
     owner("root")

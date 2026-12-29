@@ -15,7 +15,7 @@ x-runtime: &runtime
 services:
   db:
     logging: *logging
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     restart: unless-stopped
     environment:
       POSTGRES_USER: waf
@@ -31,7 +31,7 @@ services:
 
   cache:
     logging: *logging
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/redis_acl, --appendonly, "yes", --maxmemory, 128mb, --maxmemory-policy, noeviction]
     secrets: [redis_acl, redis_metrics]
@@ -47,7 +47,7 @@ services:
   # clients instead of growing. Bans and challenge tickets stay in the cache service.
   limits:
     logging: *logging
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/limits_acl, --save, "", --appendonly, "no", --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
     secrets: [limits_acl, redis_metrics]
@@ -168,7 +168,7 @@ services:
     logging:
       driver: json-file
       options: {max-size: 10m, max-file: "10"}
-    image: owasp/modsecurity-crs:4.25-nginx-202612220412-lts
+    image: owasp/modsecurity-crs:4.25-nginx-202612220412-lts@sha256:c304e1dcd7f64a910090df174f05cac7db7ecdd53d7571d4d59589353f8e3f0f
     restart: unless-stopped
     depends_on:
       agent: {condition: service_healthy}

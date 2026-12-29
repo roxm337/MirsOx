@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from recovery import Recovery
-from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, compose, eventually
+from verify import COMPOSE_FILES, ENV, PROJECT, ROOT, compose, eventually, inside
 from verify_accounts import account
 
 
@@ -51,7 +51,7 @@ def site(data=None):
 def run(dest):
     recovery = Recovery([*COMPOSE_FILES, "-p", PROJECT], ENV)
     up()
-    previously_signed = compose("exec", "-T", "control", "cat", "/state/policy.json")
+    previously_signed = inside("control", "cat /state/policy.json")
     account("create", "recovery", "shop:viewer", password=secrets.token_urlsafe(24))
     sql(
         "INSERT INTO console_sessions VALUES ('fixture','recovery',now()+interval '1 hour')"
@@ -86,17 +86,8 @@ def run(dest):
         raise AssertionError("Damaged backup accepted")
     pin.write_bytes(saved)
     recovery.restore(dest)
-    recovery.run(
-        "run",
-        "--rm",
-        "-T",
-        "--no-deps",
-        "--entrypoint",
-        "sh",
-        "bootstrap",
-        "-ec",
-        "test -s /policy-trust/current.json",
-    )
+    show = ("run", "--rm", "-T", "--no-deps", "bootstrap", "bootstrap", "checkpoint")
+    assert recovery.run(*show) == saved
     up()
     eventually(lambda: site()["agent_revision"] == 2)
     assert site()["policy"] == original["policy"]
@@ -107,15 +98,8 @@ def run(dest):
         "Clean restore, account, audit, session invalidation and policy activation passed",
         flush=True,
     )
-    recovery.run(
-        "exec",
-        "-T",
-        "control",
-        "sh",
-        "-ec",
-        "cat >/state/replay && mv /state/replay /state/policy.json",
-        input=previously_signed.encode(),
-    )
+    replay = "cat > /state/replay && mv /state/replay /state/policy.json"
+    inside("control", replay, data=previously_signed)
     eventually(lambda: "Rejected snapshot" in compose("logs", "--tail", "10", "agent"))
     assert site()["agent_revision"] == 2
     subprocess.run(

@@ -62,3 +62,6 @@ __pycache__/
 # Local data
 geoip/*.mmdb
 *.log
+
+# Release archives and scan results
+dist/

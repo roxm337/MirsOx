@@ -40,6 +40,27 @@ def compose(*args):
     ).strip()
 
 
+# Our own image has no shell. This one is part of the stack anyway.
+TOOLS = re.search(r"image: (redis:\S+)", (ROOT / "compose.yaml").read_text())[1]
+
+
+def inside(service, script, *args, user="", data=None):
+    """Run a script with the files, user and network of a service, also a stopped one."""
+    container = compose("ps", "-aq", service).splitlines()[0]
+    described = subprocess.check_output(["docker", "inspect", container], text=True)
+    info = json.loads(described)[0]
+    network = f"container:{container}" if info["State"]["Running"] else "none"
+    options = ["--rm", "-i", "--volumes-from", container, "--network", network]
+    options += ["--user", user or info["Config"]["User"], "--entrypoint", "sh"]
+    return subprocess.run(
+        ["docker", "run", *options, TOOLS, "-ec", script, "sh", *args],
+        input=data,
+        text=True,
+        check=True,
+        capture_output=True,
+    ).stdout.strip()
+
+
 def eventually(probe, timeout=30):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -507,16 +528,8 @@ def run():
     # Exercise live feed replacement on this disposable project's state volume.
     # Real downloads are disabled here so no external data can affect this test.
     def replace_feeds(data):
-        compose(
-            "exec",
-            "-T",
-            "control",
-            "sh",
-            "-ec",
-            'printf %s "$1" > /state/test.json && mv /state/test.json /state/feeds.json',
-            "fixture",
-            json.dumps(data),
-        )
+        replace = "cat > /state/test.json && mv /state/test.json /state/feeds.json"
+        inside("control", replace, data=json.dumps(data))
 
     def publish_rules(rules):
         nonlocal state

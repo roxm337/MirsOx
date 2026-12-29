@@ -4,7 +4,7 @@ import json
 import subprocess
 import urllib.request
 
-from verify import ENV, PROJECT, ROOT, compose, eventually
+from verify import ENV, PROJECT, ROOT, compose, eventually, inside
 
 
 def redis(role, *args, server="cache", secret=None):
@@ -35,20 +35,17 @@ def redis(role, *args, server="cache", secret=None):
 
 
 def run():
-    def shell(service, script):
-        return compose("exec", "-T", service, "sh", "-ec", script)
-
     for service in ["collector", "control", "agent"]:
-        shell(service, "test ! -e /run/secrets/db_password")
-    shell(
+        inside(service, "test ! -e /run/secrets/db_password")
+    inside(
         "agent",
         "test -r /run/secrets/policy_verify && test ! -e /run/secrets/policy_signing",
     )
-    shell(
+    inside(
         "collector",
         "test ! -e /run/secrets/db_control && test ! -e /run/secrets/policy_signing",
     )
-    shell(
+    inside(
         "control",
         "test ! -e /run/secrets/db_collector && test ! -e /run/secrets/client_key",
     )
@@ -131,19 +128,11 @@ def run():
     print("Bans survive a Redis restart", flush=True)
 
     path = "/state/policy.json"
-    original = shell("control", f"cat {path}")
+    original = inside("control", f"cat {path}")
     envelope = json.loads(original)
     envelope["policy"]["sites"]["shop"]["revision"] = 999
-    compose(
-        "exec",
-        "-T",
-        "control",
-        "sh",
-        "-ec",
-        'printf %s "$1" > /state/test.json && mv /state/test.json /state/policy.json',
-        "fixture",
-        json.dumps(envelope, separators=(",", ":")),
-    )
+    change = "cat > /state/test.json && mv /state/test.json /state/policy.json"
+    inside("control", change, data=json.dumps(envelope, separators=(",", ":")))
     eventually(lambda: "Rejected snapshot" in compose("logs", "--tail", "10", "agent"))
     assert redis("control", "GET", "waf:v1:shop:applied").endswith("1")
     # Compose start would rerun bootstrap and replace the changed policy.

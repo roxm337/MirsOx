@@ -18,6 +18,7 @@ from verify import (
     WORKERS,
     compose,
     eventually,
+    inside,
     workers,
 )
 
@@ -340,7 +341,7 @@ def database_outage():
     confidential()
     eventually(lambda: resources()["buffer"]["pending"] >= 7, 20)
     show = "cat /buffer/status.json; gzip -dcf /buffer/*.batch*"
-    buffered = raw("exec", "-T", "collector", "sh", "-ec", show)
+    buffered = inside("collector", show)
     assert '"clients"' in buffered
     clean(buffered, "buffer")
     eventually(lambda: warned("postgres"), 40)
@@ -359,7 +360,7 @@ def database_outage():
         ' while [ "$n" -lt 4096 ]; do cp "$1" "$(printf %020d $i)-${1#*-}";'
         " i=$((i+1)); n=$((n+1)); done"
     )
-    raw("exec", "-T", "collector", "sh", "-ec", copies)
+    inside("collector", copies)
     restart("collector")
     eventually(lambda: (resources()["buffer"] or {}).get("files") == 4096)
     eventually(lambda: warned("buffer"), 40)
@@ -381,6 +382,19 @@ def database_outage():
     print("Database outage and full buffer are reported without PostgreSQL", flush=True)
 
 
+def steady(query):
+    """The answer once it has stopped changing for three seconds."""
+    found = []
+
+    def unchanged():
+        found.append(sql(query))
+        time.sleep(1)
+        return len(found) > 3 and len(set(found[-4:])) == 1
+
+    eventually(unchanged)
+    return found[-1]
+
+
 def enforcement_failures():
     for service, condition in (
         ("cache", "ban_store"),
@@ -398,10 +412,11 @@ def enforcement_failures():
         assert metric("waf_gateway_ready") == 0, service
         restart(service)
         eventually(lambda: curl("/") == 200, 10)
-    stored = sql("SELECT count(*) FROM traffic WHERE action='allowed'")
+    count = "SELECT count(*) FROM traffic WHERE action='allowed'"
+    # The last visit above can still be on its way to the database.
+    stored = steady(count)
     compose("stop", "-t", "2", "control")
     assert curl("/") == 200 and curl("/", agent="ExampleBot") == 403
-    count = "SELECT count(*) FROM traffic WHERE action='allowed'"
     eventually(lambda: int(sql(count)) == int(stored) + 1)
     restart("control")
     print("Failures of the enforcement path refuse requests and warn", flush=True)
@@ -418,10 +433,10 @@ def health_checks():
     for service, socket in (
         ("agent", "/run/waf/agent.sock"),
         ("collector", "/telemetry/edge.sock"),
-        ("control", "/bin/sh"),
+        ("control", "/state/policy.json"),
     ):
         once = ["run", "--rm", "-T", "--no-deps", "--entrypoint"]
-        raw(*once, "test", service, "-e", socket)
+        inside(service, f"test -e {socket}")
         raw(*once, "healthcheck", service, service, expect=1)
     print("Health checks need an answer from a running process", flush=True)
 
