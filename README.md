@@ -59,6 +59,8 @@ The shop blocks it with **403**. The community site only observes bots, so it an
 
 Stop the demo with `docker compose down`. Your data stays in its Docker volumes.
 
+**Ready for your own application?** [Install on a server](guides/production.md) sets up the first site with its certificate, without the demo applications.
+
 ## How it works
 
 ```mermaid
@@ -86,6 +88,7 @@ MirsOx never sends a visitor's IP address to a list provider. Request bodies, qu
 
 | Guide | Read it to |
 | --- | --- |
+| [Install on a server](guides/production.md) | Protect your first application, renew certificates, update and roll back |
 | [Configure sites](guides/sites.md) | Add your applications, certificates and routes, or run behind another proxy |
 | [Write security policies](guides/policies.md) | Set up rules, exceptions, browser checks and automatic bans |
 | [IP intelligence](guides/ip-intelligence.md) | See the list sources and how they are checked |
@@ -98,9 +101,9 @@ MirsOx never sends a visitor's IP address to a list provider. Request bodies, qu
 ## Before production
 
 > [!IMPORTANT]
-> MirsOx is in early development and has not had an independent security audit. The included setup is a local demo.
+> MirsOx is in early development and has not had an independent security audit. The quick start is a local demo. Use the [production profile](guides/production.md) on a server.
 
-- **Access:** [enroll the first owner](guides/accounts.md#enroll-the-first-owner), give each person a named account, then [turn off the shared tokens](guides/accounts.md#turn-off-shared-tokens). They open every site without a second factor.
+- **Access:** [enroll the first owner](guides/accounts.md#enroll-the-first-owner), give each person a named account, and check that the [shared tokens are off](guides/accounts.md#turn-off-shared-tokens). They open every site without a second factor. The production profile never creates them.
 - **Network:** keep your applications and the console private. Check that MirsOx [sees real client addresses](guides/sites.md#client-ip-behind-a-proxy).
 - **Recovery:** protect the signing keys and secrets, and [practise a restore](guides/operations.md#backup-and-disaster-recovery).
 - **Data:** review list licenses, how long events are kept, and who can read the telemetry volume. Container logs hold no visitor addresses or URLs.

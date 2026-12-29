@@ -25,6 +25,7 @@ The gateway checks site identity and path constraints before forwarding. The lon
 | Class | Responsible component and intended behavior | Application origin |
 | --- | --- | --- |
 | Default listener | Gateway rejects unknown TLS names, on IPv4 and, if the host supports it, IPv6. A known TLS name with an unknown Host header gets 421. | Never |
+| Port 80 | Gateway serves the challenge files of a certificate tool and redirects configured names to HTTPS. Other names get 421. | Never |
 | Site guard | Gateway rejects mismatched identities or invalid paths with 421 or 400 | Never on rejection |
 | Exact, prefix and pattern | Gateway applies connection and burst limits, CRS and an agent decision to the segment and its descendants | Selected site only on allow |
 | Fallback | Explicit root route uses the same application controls | Selected site only on allow |
@@ -40,6 +41,7 @@ The gateway checks site identity and path constraints before forwarding. The lon
 | Traffic | Behavior in this build |
 | --- | --- |
 | HTTP/1.1 and HTTP/2 over TLS 1.2 and 1.3 | Supported with the same checks, on IPv4 and, if the host supports it, IPv6 |
+| HTTP on port 80 | Redirected to HTTPS with 308 |
 | HTTP/3 | Not offered |
 | WebSocket | Uses HTTP/1.1. The handshake is checked. Frames are not inspected. |
 | Request bodies up to the [`body_limit`](sites.md#body-limits) of the route, 1 MiB by default | Fields are inspected. The contents of uploaded files are not. Larger bodies get 413. |
