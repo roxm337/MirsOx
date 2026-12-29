@@ -16,6 +16,14 @@ AGENT = "http://unix:/run/waf/agent.sock:"
 SETUP = ["/etc/modsecurity.d/setup.conf"]
 SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
 CLIENT = "$server_name:$client_network"
+# The only rules that a signed policy can add. They stop one CRS detection rule from checking
+# named fields below one path, until a date.
+EXCEPTION = re.compile(
+    r"""\s*SecRule REQUEST_FILENAME "@rx \^([A-Za-z0-9/_.~\[\]-]*)\(\?:/\|\$\)" """
+    r""""id:(10[23][0-9]{2}),phase:1,pass,nolog,t:none,chain"\s*"""
+    r"""SecRule TIME_EPOCH "@lt ([0-9]{1,12})" "t:none,((?:ctl:ruleRemoveTargetById="""
+    r"""9(?:1[1-9]|[23][0-9]|4[0-4])[0-9]{3};ARGS:[A-Za-z0-9_.\[\]-]+,?)+)"\s*"""
+)
 # What a site gets if its inventory entry has no client_limits.
 LIMITS = {"requests_per_second": 40, "burst": 80, "connections": 80}
 RULES = ("modsecurity_rules", "modsecurity_rules_file", "modsecurity_rules_remote")
@@ -116,7 +124,7 @@ def expand(files, directives):
             for name in files
             if fnmatchcase(name, pattern) and name.count("/") == pattern.count("/")
         )
-        if not names and "*" not in pattern:
+        if not names and not re.search(r"[*?\[]", pattern):
             raise ValueError("missing include")
         for name in names:
             result.extend(expand(files, parse(tokens(files[name]))))
@@ -185,6 +193,7 @@ class Comparison:
     def __init__(self, files, manifest):
         self.manifest = manifest
         self.findings = []
+        self.exceptions = []
         config = expand(files, parse(tokens(files["/etc/nginx/nginx.conf"])))
         blocks = [item.block for item in every(config, "http")]
         if len(blocks) != 1 or every(config, "stream") or every(config, "mail"):
@@ -273,6 +282,29 @@ class Comparison:
         expected = [("modsecurity_rules", [rule]) for rule in declared]
         self.check(site, match, "undeclared_rules", found == expected)
 
+    def signed(self, site, server):
+        """Set aside the exceptions of the signed policy, and list them for the reader."""
+        rest = []
+        for item in server:
+            match = None
+            if item.name == "modsecurity_rules" and len(item.args) == 1:
+                match = EXCEPTION.fullmatch(item.args[0])
+            if not match:
+                rest.append(item)
+                continue
+            path, _, until, removals = match.groups()
+            for rule, field in re.findall(r"=([0-9]+);ARGS:([^,]+)", removals):
+                self.exceptions.append(
+                    {
+                        "site": site,
+                        "rule": int(rule),
+                        "path": path.replace("[.]", ".") or "/",
+                        "argument": field,
+                        "until": int(until),
+                    }
+                )
+        return rest
+
     def listener(self, bind, server):
         declared = {
             e["match"]: e
@@ -350,7 +382,7 @@ class Comparison:
         self.check(name, "server", "server_target", not self.passes(server))
         answers = self.local(server, "return|error_page")
         self.check(name, "server", "server_answer", not answers)
-        self.rules(name, "server", server)
+        self.rules(name, "server", self.signed(name, server))
         self.guard(site, server)
         shared = {self.match(e): e for e in self.manifest["per_site"]}
         routes = {self.match(e): e for e in site["locations"]}
@@ -492,6 +524,7 @@ def compare(dump, manifest):
         "generation": sent.pop() if len(sent) == 1 else None,
         "sha256": hashlib.sha256(dump.encode()).hexdigest(),
         "locations": comparison.locations,
+        "exceptions": comparison.exceptions,
         "findings": findings,
     }
 

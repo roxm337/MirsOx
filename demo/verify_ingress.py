@@ -385,6 +385,7 @@ def configuration(inventory):
         capture_output=True,
     ).stdout
     config = compare(dump, inventory)
+    assert not config["exceptions"], "The acceptance sites have no CRS exceptions"
     mounted = compose("exec", "-T", "gateway", "cat", "/rendered/routes.json")
     if json.loads(mounted) != inventory:
         config["findings"].append(

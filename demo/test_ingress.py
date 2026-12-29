@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -308,6 +309,48 @@ class Config(unittest.TestCase):
                 self.assertIn(old, text)
                 changed = {**files, "/rendered/sites.conf": text.replace(old, new)}
                 self.assertEqual(self.problems(changed), {problem})
+
+    def test_signed_exceptions_are_listed_and_nothing_else_passes(self):
+        """The example is the output that the unit test in inspection.rs expects."""
+        source = (DEMO.parent / "agent/src/inspection.rs").read_text()
+        example = source.split('"json.text")]).settings(),')[1].split("\n        );")[0]
+        example = json.loads(re.sub(r"\\\n *", "", example.strip()))
+        files = dump(self.manifest)
+        name = "/tmp/mirsox-rules/active/shop.conf"
+        result = compare(join({**files, name: example}), self.manifest)
+        self.assertEqual(self.problems({**files, name: example}), set())
+        self.assertEqual(
+            result["exceptions"],
+            [
+                {
+                    "site": "shop",
+                    "rule": 942100,
+                    "path": "/api/v1.2",
+                    "argument": "json.text",
+                    "until": 1800000000,
+                }
+            ],
+        )
+        for old, new in (
+            ("942100", "949110"),
+            ("942100", "900110"),
+            ("942100", "910000"),
+            ("942100", "945000"),
+            ("ruleRemoveTargetById", "ruleRemoveById"),
+            (";ARGS:json.text", ""),
+            ("ARGS:json.text", "ARGS"),
+            ("ARGS:json.text", "/ARGS/"),
+            ("ctl:", "ctl:ruleEngine=Off,ctl:"),
+            ("(?:/|$)", ""),
+            (",chain", ""),
+            ("pass", "allow"),
+            ("REQUEST_FILENAME", "REQUEST_URI"),
+            ("\n';\n", "\nSecRuleEngine Off\n';\n"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, example)
+                changed = {**files, name: example.replace(old, new)}
+                self.assertEqual(self.problems(changed), {"undeclared_rules"})
 
     def test_engine_without_rules_is_found(self):
         files = dump(self.manifest)
