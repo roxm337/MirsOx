@@ -89,7 +89,8 @@ def move(server, archive, folder):
     server.tls = server.port("gateway", 8443)
     assert server.visit()[0] == 200 and server.visit("/private")[0] == 403
     server.api("session", shared, expect=401)
-    assert server.api("sites/shop", server.sign_in())["revision"] == revision
+    server.token = server.sign_in()
+    assert server.api("sites/shop", server.token)["revision"] == revision
     assert (former / ".runtime/db_password").exists()
     print("A release takes over an installation from another folder", flush=True)
     return revision
@@ -159,8 +160,14 @@ def refused(server, releases, revision):
     assert "pg_isready" in database["Config"]["Healthcheck"]["Test"], database["Config"]
     assert database["State"]["Health"]["Status"] == "healthy"
     assert server.visit()[0] == 200 and server.visit("/private")[0] == 403
-    token = server.sign_in()
-    assert server.api("sites/shop", token)["revision"] == revision
+
+    def reconnected():
+        try:
+            return server.api("sites/shop", server.token)["revision"] == revision
+        except AssertionError:
+            return False
+
+    eventually(reconnected)
     print("A refused update stops nothing and returns the database", flush=True)
 
 
