@@ -245,6 +245,16 @@ class Matrix:
         write = ("-o", "/dev/null", "-w", "%{http_code}")
         return [int(compose("exec", "-T", "gateway", "curl", "-sS", *write, url))]
 
+    def http(self, case):
+        host = self.hosts.get(case["site"]) or case["headers"]["Host"]
+        url = "http://127.0.0.1:8080" + case["path"]
+        write = ("-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "-H")
+        command = ("exec", "-T", "gateway", "curl", "-sS", *write, "Host: " + host, url)
+        status, _, target = compose(*command).partition(" ")
+        expected = f"https://{host}{case['path']}" if status == "308" else ""
+        assert target == expected, (case["id"], target)
+        return [int(status)]
+
     def send(self, case):
         kind = case["kind"]
         if case["http2"]:

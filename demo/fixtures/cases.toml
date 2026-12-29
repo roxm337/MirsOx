@@ -514,6 +514,38 @@ status = 404
 by = "gateway"
 logged = false
 
+# Port 80. The gateway container asks itself, because the demo does not publish the port.
+
+[[case]]
+id = "http-redirect"
+class = "listener"
+site = ["shop", "community", "docs"]
+kind = "http"
+path = "/login?next=%2Fcart"
+status = 308
+by = "gateway"
+logged = false
+
+[[case]]
+id = "http-challenge"
+class = "listener"
+site = ["shop", "community", "docs"]
+kind = "http"
+path = "/.well-known/acme-challenge/missing"
+status = 404
+by = "gateway"
+logged = false
+
+[[case]]
+id = "http-unknown-host"
+class = "listener"
+site = "gateway"
+kind = "http"
+headers = { Host = "unknown.test" }
+status = 421
+by = "gateway"
+logged = false
+
 [[case]]
 id = "unknown-host"
 class = "listener"

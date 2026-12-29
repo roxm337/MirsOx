@@ -293,8 +293,9 @@ fn server(
         patience = patience,
         locations = locations
     );
+    let http = format!(include_str!("http.conf"), host = site.host);
     (
-        limiter + &config,
+        limiter + &config + &http,
         inventory::binding(site, origin, path_parameters, records),
     )
 }
@@ -350,11 +351,13 @@ async fn initialize() -> Result<(), ServiceError> {
 fn listen_on_ipv6() -> Result<(), ServiceError> {
     let supported = std::net::UdpSocket::bind("[::]:0").is_ok();
     for (file, options) in [
-        ("ipv6_default.inc", "ssl default_server"),
-        ("ipv6_site.inc", "ssl"),
+        ("ipv6_default.inc", "8443 ssl default_server"),
+        ("ipv6_site.inc", "8443 ssl"),
+        ("ipv6_http_default.inc", "8080 default_server"),
+        ("ipv6_http.inc", "8080"),
     ] {
         atomic_write(&format!("/rendered/{file}"), |out| match supported {
-            true => writeln!(out, "listen [::]:8443 {options};"),
+            true => writeln!(out, "listen [::]:{options};"),
             false => writeln!(out, "# No IPv6 on this host"),
         })?;
     }
@@ -459,6 +462,15 @@ shop={requests=1,seconds=10}
         assert_eq!(plan.initial[0]["filters"]["malicious"], "observe");
     }
     #[test]
+    fn port_80_only_redirects_or_serves_challenges() {
+        let nginx = compile(FIXTURE).unwrap().nginx;
+        let http = &nginx[nginx.find("# Port 80 never").unwrap()..];
+        assert_eq!(http.matches("listen 8080;").count(), 1);
+        assert!(http.contains("return 308 https://shop.test$request_uri;"));
+        assert_eq!(http.matches("location ").count(), 2);
+        assert!(!http.contains("_pass") && !http.contains("$host"));
+    }
+    #[test]
     fn routes_can_name_files_and_versions() {
         let plan = compile(&FIXTURE.replace("/cart/", "/wp-login.php")).unwrap();
         assert!(plan.nginx.contains("location = /wp-login.php {"));
@@ -557,12 +569,13 @@ shop={requests=1,seconds=10}
     #[test]
     fn client_limits_and_silence_are_bounded() {
         let nginx = compile(FIXTURE).unwrap().nginx;
-        for line in [
-            "limit_req zone=visitor burst=80 nodelay;",
-            "limit_conn connections 80;",
-            "proxy_read_timeout 75s;",
+        // Two locations of the route, and port 80 for the limits.
+        for (line, count) in [
+            ("limit_req zone=visitor burst=80 nodelay;", 3),
+            ("limit_conn connections 80;", 3),
+            ("proxy_read_timeout 75s;", 2),
         ] {
-            assert_eq!(nginx.matches(line).count(), 2, "{line}");
+            assert_eq!(nginx.matches(line).count(), count, "{line}");
         }
         assert!(!nginx.contains("limit_req_zone"));
         let site = |limits: &str, route: &str| {

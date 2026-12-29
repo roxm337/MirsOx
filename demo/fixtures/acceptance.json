@@ -1,5 +1,19 @@
 {
   "generation": "508359134ed27ea67641387bed46e695728d11ad4f1bb95fc353bf638f066690",
+  "http": [
+    {
+      "action": "static_file",
+      "class": "certificate_challenge",
+      "match": "^~ /.well-known/acme-challenge/",
+      "owner": "gateway"
+    },
+    {
+      "action": "308",
+      "class": "redirect",
+      "match": "/",
+      "owner": "gateway"
+    }
+  ],
   "listeners": [
     {
       "action": "reject_handshake_or_421",
@@ -10,6 +24,19 @@
     {
       "action": "reject_handshake_or_421",
       "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
+      "action": "421",
+      "bind": "8080",
+      "class": "default_reject",
+      "owner": "gateway"
+    },
+    {
+      "action": "421",
+      "bind": "[::]:8080",
       "class": "default_reject",
       "owner": "gateway",
       "requires": "ipv6"
@@ -264,5 +291,5 @@
       "site": "docs"
     }
   ],
-  "sites_conf_sha256": "cdc5c66406403be63287b07d7926c5b1d32552f8c170841dbe9dad2689eee6e7"
+  "sites_conf_sha256": "2fa8cf4cc95af4599bb525fdf5c93fdca6bf3f168638d815bee81bc2605238df"
 }

@@ -282,14 +282,18 @@ def coverage(inventory, cases, results, rows):
         return sum(
             result["requests"]
             for key, result in results.items()
-            if cases[key]["kind"] == kind and path in (None, cases[key]["path"])
+            if (cases[key]["kind"], cases[key]["site"]) == (kind, "gateway")
+            and path in (None, cases[key]["path"])
         )
 
     health = [e for e in inventory["listeners"] if "match" in e]
     for entry in inventory["listeners"]:
         if entry["class"] == "default_reject":
             # These requests use IPv4. verify_routes.py covers the IPv6 listener.
-            hits = total("handshake") + total("unknown-host")
+            plain = entry["bind"] == "8080"
+            hits = (
+                total("http") if plain else total("handshake") + total("unknown-host")
+            )
             add("gateway", entry, 0 if "requires" in entry else hits)
         else:
             paths = {c["path"] for c in cases.values() if c["kind"] == "health"}
@@ -299,6 +303,14 @@ def coverage(inventory, cases, results, rows):
         name = site["site"]
         own = [row for row in rows if row["site"] == name]
         mine = {key: case for key, case in cases.items() if case["site"] == name}
+        plain = {k: mine.pop(k) for k in list(mine) if mine[k]["kind"] == "http"}
+        for entry in inventory["http"]:
+            hits = sum(
+                case["count"]
+                for case in plain.values()
+                if locate(inventory["http"], case["path"]) is entry
+            )
+            add(name, {**entry, "match": "port 80 " + entry["match"]}, hits)
         for check in site["checks"]:
             hits = sum(c["count"] for c in mine.values() if c["check"] == check)
             add(name, {"match": check, "class": "site_guard"}, hits)

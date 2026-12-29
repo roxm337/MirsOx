@@ -105,9 +105,17 @@ map $retry $retry_seconds {
 server {
     listen 8443 ssl default_server;
     # Bootstrap writes this file if the host supports IPv6.
-    include /rendered/ipv6_default*.inc;
+    include /rendered/ipv6_default.inc*;
     http2 on;
     ssl_reject_handshake on;
+    return 421;
+}
+# Plain HTTP for a name that is not configured.
+server {
+    listen 8080 default_server;
+    include /rendered/ipv6_http_default.inc*;
+    modsecurity off;
+    access_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=verify verification;
     return 421;
 }
 include /rendered/sites.conf;
