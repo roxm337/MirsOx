@@ -17,9 +17,12 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import urllib.request
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,8 +34,16 @@ CERTS = RUNTIME / "certs"
 HISTORY, STATE = RUNTIME / "history", RUNTIME / "state.json"
 KEPT = {"sites.toml": SITES, "compose.yaml": OWN, "env": ENV}
 FILES = "compose.yaml:deploy/production.yaml:config/compose.yaml"
+# Written into each release archive. A copy from git does not have it.
+RELEASE = ROOT / "release.json"
+PROJECT = "https://github.com/roxm337/MirsOx"
+COSIGN = (
+    "ghcr.io/sigstore/cosign/cosign:v3.1.7"
+    "@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d"
+)
 SERVICES = ("bootstrap", "agent", "control", "collector", "gateway")
 MINIMUM = (2, 24, 4)
+LARGEST = 64 * 1024 * 1024
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # A port, or an address of this server and a port
 LISTEN = re.compile(r"(?:(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\]):)?(\d{1,5})")
@@ -169,36 +180,82 @@ def remember(**changes):
     replace(STATE, json.dumps(values) + "\n", 0o600)
 
 
-def snapshot():
-    """Copy the present configuration. It exists completely or not at all."""
+def release():
+    """What this copy of MirsOx is, or None for a copy from git."""
+    try:
+        return json.loads(RELEASE.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def program():
+    """The files of MirsOx itself, by name. Only a release can replace them."""
+    known = release()
+    names = [*known["files"], RELEASE.name] if known else []
+    return {name: ROOT / name for name in names}
+
+
+def snapshot(files=None):
+    """Copy the present configuration and version, or a new version. It exists completely or
+    not at all."""
     folder(HISTORY, 0o700)
     number = str(1 + max((int(p.name) for p in HISTORY.glob("[0-9]*")), default=0))
     draft = Path(tempfile.mkdtemp(dir=HISTORY, prefix="draft-"))
     own(draft)
     for name, path in KEPT.items():
         replace(draft / name, path.read_bytes(), path.stat().st_mode & 0o777)
+    if files is None:
+        files = {
+            n: (p.read_bytes(), p.stat().st_mode & 0o777) for n, p in program().items()
+        }
+    for name, (data, mode) in files.items():
+        path = draft / "program" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace(path, data, mode)
     draft.rename(HISTORY / number)
     return number
 
 
+def kept_files(number):
+    """Where each file of a snapshot belongs."""
+    kept = HISTORY / number
+    found = {kept / name: path for name, path in KEPT.items()}
+    files = sorted(p for p in (kept / "program").rglob("*") if p.is_file())
+    return {
+        **found,
+        **{path: ROOT / path.relative_to(kept / "program") for path in files},
+    }
+
+
 def differs(number):
-    files = KEPT.items()
-    return any((HISTORY / number / n).read_bytes() != p.read_bytes() for n, p in files)
+    kept = kept_files(number)
+    if any(not p.exists() or k.read_bytes() != p.read_bytes() for k, p in kept.items()):
+        return True
+    return not set(program().values()) <= set(kept.values())
 
 
 def edited():
-    """Whether the files are not the ones that run now."""
-    running = state().get("applied")
-    return running is None or differs(running)
+    """Whether the files may not be what runs now. After a restart that was cut off or failed,
+    nobody knows what runs, even if the right files are back."""
+    known = state()
+    running = known.get("applied")
+    return running is None or bool(known.get("unproven")) or differs(running)
 
 
 def put_back(number):
     # If this is interrupted, the next command finishes it.
-    remember(restoring=number)
-    for name, path in KEPT.items():
-        kept = HISTORY / number / name
-        replace(path, kept.read_bytes(), kept.stat().st_mode & 0o777)
-    remember(restoring=None)
+    files = kept_files(number)
+    gone = state().get("gone", [])
+    if state().get("restoring") != number:
+        gone = [n for n, path in program().items() if path not in files.values()]
+    remember(restoring=number, gone=gone)
+    for kept, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists() or kept.read_bytes() != path.read_bytes():
+            replace(path, kept.read_bytes(), kept.stat().st_mode & 0o777)
+    for name in gone:
+        (ROOT / name).unlink(missing_ok=True)
+    remember(restoring=None, gone=None)
 
 
 def put_back_certificates():
@@ -227,19 +284,32 @@ def finish():
 
 def set_aside():
     """Keep the operator's files next to the working ones, to correct them later."""
+    running = state().get("applied")
     for name, path in KEPT.items():
+        if running and (HISTORY / running / name).read_bytes() == path.read_bytes():
+            continue
         copy = CONFIG / f"{name}.refused"
         replace(copy, path.read_bytes(), path.stat().st_mode & 0o777)
+        print(f"Your {name} is in config/{copy.name}")
+
+
+def version_of(number):
+    file = HISTORY / number / "program" / RELEASE.name
+    return json.loads(file.read_text())["version"] if file.exists() else None
 
 
 def went_live():
     known = state()
-    present, previous = known.get("applied"), known.get("previous")
-    if edited():
+    present, previous, older = map(known.get, ("applied", "previous", "older"))
+    if present is None or differs(present):
         present, previous = snapshot(), present
-    remember(applied=present, previous=previous, stores=stores(), adopted=None)
+        if previous and version_of(previous) != version_of(present):
+            # The way back to the former version, also after later changes in config
+            older = previous
+    changes = {"applied": present, "previous": previous, "older": older}
+    remember(**changes, stores=stores(), adopted=None)
     for path in HISTORY.iterdir():
-        if path.name not in (present, previous):
+        if path.name not in (present, previous, older):
             shutil.rmtree(path, ignore_errors=True)
     if known.get("adopted"):
         project = effective()["name"]
@@ -375,7 +445,39 @@ def existing(project):
     return volume.returncode == 0, (RUNTIME / "db_password").exists()
 
 
+def move_in(source):
+    """Bring an installation from another folder, with its secrets and settings."""
+    if (RUNTIME / "db_password").exists():
+        raise Problem(
+            "This folder has its own secrets already. Use a fresh copy with --from"
+        )
+    if not (source / ".runtime/db_password").exists():
+        raise Problem(f"There is no installation in {source}")
+    for name in (".runtime", "config"):
+        if (source / name).exists():
+            shutil.copytree(source / name, ROOT / name, dirs_exist_ok=True)
+            own(ROOT / name)
+    for name in (".env", "compose.override.yaml"):
+        path = source / name
+        if path.exists():
+            replace(ROOT / name, path.read_bytes(), path.stat().st_mode & 0o777)
+    for path in (source / "geoip").glob("*.mmdb"):
+        shutil.copy2(path, ROOT / "geoip")
+    # Those snapshots belong to the files of the other folder.
+    shutil.rmtree(HISTORY, ignore_errors=True)
+    STATE.unlink(missing_ok=True)
+    print(f"Copied secrets and settings from {source}. The other folder stays as it is")
+
+
 def init(args):
+    if args.source:
+        move_in(Path(args.source).resolve())
+        if "deploy/production.yaml" in setting("COMPOSE_FILE"):
+            print("Next: ./mirsox check, then ./mirsox up")
+            return
+        # The demo profile keeps its sites in a file that belongs to MirsOx.
+        args.adopt = True
+        args.sites = args.sites or str(Path(args.source, "demo/sites.toml"))
     if "deploy/production.yaml" in setting("COMPOSE_FILE"):
         raise Problem("Already set up. Edit config/sites.toml, then run ./mirsox check")
     project = args.project or setting("COMPOSE_PROJECT_NAME", "mirsox")
@@ -578,6 +680,18 @@ def own_ports():
     return found
 
 
+def images():
+    """A release downloads what it names. A copy from git builds its own image."""
+    known = release()
+    for name in known["images"] if known else [image("agent")]:
+        if run("docker", "image", "inspect", name, check=False).returncode == 0:
+            continue
+        if not known:
+            raise Problem("The image is missing. Run docker compose build agent")
+        print(f"Downloading {name.partition('@')[0]}")
+        run("docker", "pull", "--quiet", name)
+
+
 def check_host(report):
     version = run("docker", "compose", "version", "--short", check=False)
     found = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version.stdout.strip())
@@ -589,8 +703,7 @@ def check_host(report):
         listen(setting("WAF_LISTEN_HTTP", "80")),
         listen(setting("WAF_LISTEN_HTTPS", "443")),
     ]
-    if run("docker", "image", "inspect", image("agent"), check=False).returncode:
-        raise Problem("The image is missing. Run docker compose build agent")
+    images()
     if RUNTIME.stat().st_mode & 0o077:
         report.fail("Other users can open .runtime. Run chmod 700 .runtime")
     free = shutil.disk_usage(ROOT).free / 1e9
@@ -769,7 +882,7 @@ def restart(sites):
         # Docker Compose cannot continue a restart that was cut off. These containers hold
         # no data, so begin again without them.
         compose("rm", "--stop", "--force", *SERVICES)
-    remember(restarting=True)
+    remember(restarting=True, unproven=True)
     done = compose("up", *options, *services, check=False)
     remember(restarting=None)
     try:
@@ -778,6 +891,7 @@ def restart(sites):
         verify(sites)
     except Problem as problem:
         raise Offline(str(problem))
+    remember(unproven=None)
     stopping = False
 
 
@@ -857,7 +971,7 @@ def up(args):
             )
         if "applied" not in known:
             raise
-        if not edited():
+        if not differs(known["applied"]):
             raise Problem(
                 f"{problem}\nThe configuration did not change. Nothing was undone"
             )
@@ -866,8 +980,7 @@ def up(args):
         set_aside()
         go_back(known["applied"])
         raise Problem(
-            "The new configuration did not work, and the former one runs again."
-            " Your files are in config with the ending .refused"
+            "The new configuration did not work, and the former one runs again"
         )
     first = "applied" not in state()
     went_live()
@@ -884,12 +997,15 @@ def rollback(args):
     known, changed = state(), edited()
     # Files that do not run are a change that failed or never started. Drop that first.
     target = known.get("applied" if changed else "previous")
+    if args.release:
+        target = known.get("older")
+        if target is None or version_of(target) == (release() or {}).get("version"):
+            raise Problem("There is no earlier version to return to")
     if target is None:
         raise Problem("There is no earlier configuration to return to")
     present = snapshot()
     if changed:
         set_aside()
-        print("Your files that do not run are in config with the ending .refused")
     try:
         put_back(target)
         # An application that is down must not keep a working configuration from running.
@@ -910,10 +1026,153 @@ def rollback(args):
             "The earlier configuration did not work, and the present one runs again"
         )
     went_live()
-    if changed:
+    if args.release:
+        print(f"MirsOx {release()['version']} runs again with its configuration")
+    elif changed:
         print("The configuration that worked runs again")
     else:
         print("The earlier configuration runs again. ./mirsox rollback undoes this")
+
+
+# update
+
+
+def fetch(url, target):
+    try:
+        with urllib.request.urlopen(url, timeout=60) as answer:
+            data = answer.read(LARGEST + 1)
+    except OSError as error:
+        raise Problem(f"Cannot download {url} ({error})")
+    if len(data) > LARGEST:
+        raise Problem(f"{url} is too large")
+    replace(target, data)
+
+
+def verify_signature(archive, signature, version):
+    """Only the release workflow of this project can sign, and only for this version."""
+    signer = f"{PROJECT}/.github/workflows/release.yml@refs/tags/v{version}"
+    done = run(
+        *("docker", "run", "--rm", "-v", f"{archive.parent}:/w:ro", COSIGN),
+        *("verify-blob-attestation", "--type", "slsaprovenance1"),
+        *("--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"),
+        *("--certificate-identity", signer),
+        *("--bundle", f"/w/{signature.name}", f"/w/{archive.name}"),
+        check=False,
+    )
+    if done.returncode:
+        reason = (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+        raise Problem(f"The signature is not valid. Nothing was changed\n{reason}")
+    print(f"Signature: built by GitHub from {PROJECT} at v{version}")
+
+
+def unpack(archive, version):
+    """The files of a release, after checking each one against its description."""
+    files, top = {}, f"mirsox-{version}/"
+    try:
+        with tarfile.open(archive, "r:gz") as packed:
+            for entry in packed:
+                name = entry.name[len(top) :]
+                parts = Path(name).parts
+                if (
+                    not entry.isfile()
+                    or not entry.name.startswith(top)
+                    or not parts
+                    or {"..", "/", ".runtime", ".env", "config"} & set(parts)
+                    or entry.size > LARGEST
+                    or name in files
+                ):
+                    raise Problem(f"Unexpected entry in the archive: {entry.name}")
+                mode = 0o755 if entry.mode & 0o100 else 0o644
+                files[name] = (packed.extractfile(entry).read(), mode)
+        described = json.loads(files[RELEASE.name][0])
+        listed = described["files"]
+    except (tarfile.TarError, EOFError, zlib.error, KeyError, ValueError) as error:
+        raise Problem(f"This is not a release of MirsOx ({error})")
+    digests = {n: hashlib.sha256(data).hexdigest() for n, (data, _) in files.items()}
+    del digests[RELEASE.name]
+    if described["version"] != version or digests != listed:
+        raise Problem("The archive does not match its own description")
+    return files
+
+
+def order(version):
+    """1.2.0-rc.1 comes before 1.2.0."""
+    numbers, _, early = version.partition("-")
+    return [int(part) for part in numbers.split(".")], not early, early
+
+
+def update(args):
+    ready()
+    finish()
+    known = release()
+    if known is None:
+        raise Problem("This copy comes from git. Use git to update it")
+    version = args.version
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[a-z0-9.]+)?", version):
+        raise Problem("Use a version like 0.2.1")
+    if order(version) <= order(known["version"]):
+        raise Problem(
+            f"This is {known['version']} already. ./mirsox rollback --release goes back"
+        )
+    if edited():
+        raise Problem(
+            "Some files do not run yet. Run ./mirsox up or ./mirsox rollback first"
+        )
+    changed = [n for n, d in known["files"].items() if digest(ROOT / n) != d]
+    if changed and not args.overwrite:
+        raise Problem(
+            f"You changed files that belong to MirsOx: {', '.join(changed)}\n"
+            "Keep a copy of your changes, then add --overwrite"
+        )
+    with tempfile.TemporaryDirectory(dir=RUNTIME, prefix="update-") as private:
+        os.chmod(private, 0o755)
+        name = f"mirsox-{version}.tar.gz"
+        archive, signature = Path(private, name), Path(private, name + ".sigstore.json")
+        source = f"{PROJECT}/releases/download/v{version}/{name}"
+        for given, target, url in (
+            (args.archive, archive, source),
+            (args.signature, signature, source + ".sigstore.json"),
+        ):
+            if given:
+                replace(target, Path(given).read_bytes())
+            elif target == archive or not args.without_signature:
+                fetch(url, target)
+        if args.without_signature:
+            print("Not verified: --without-signature skips the check of the signature")
+        else:
+            verify_signature(archive, signature, version)
+        files = unpack(archive, version)
+    working = state()["applied"]
+    print(f"Updating {known['version']} to {version}")
+    put_back(snapshot(files))
+    # From here on, the new version starts itself. If this is interrupted, its files stay, so
+    # that rollback knows what to undo.
+    global stopping
+    stopping = True
+    failed = start_new_version()
+    stopping = False
+    if failed:
+        # The new version returns to the former one if it stopped anything. Otherwise only
+        # its files are in place.
+        if edited():
+            put_back(working)
+        raise Problem(
+            f"The update did not work. The files of MirsOx {known['version']} are back"
+        )
+    print(
+        f"MirsOx {version} runs. ./mirsox rollback --release returns to {known['version']}"
+    )
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+
+
+def start_new_version():
+    # This process holds the lock for the new one.
+    environment = {**os.environ, "MIRSOX_UPDATING": "1"}
+    command = [sys.executable, "mirsox", "up"]
+    return subprocess.run(command, check=False, cwd=ROOT, env=environment).returncode
 
 
 # certificate
@@ -1080,6 +1339,11 @@ def arguments():
         action="store_true",
         help="keep the data of an installation that used the demo profile",
     )
+    new.add_argument(
+        "--from",
+        dest="source",
+        help="bring secrets and settings from the folder of an installation",
+    )
     new.add_argument("--project", help="name of this installation, mirsox by default")
     new.add_argument("--listen-https", help="443 by default, or like 192.0.2.10:443")
     new.add_argument("--listen-http", help="80 by default, or like 192.0.2.10:80")
@@ -1089,7 +1353,26 @@ def arguments():
     command(
         up, "Check, start or update. Goes back if the new configuration does not work"
     )
-    command(rollback, "Return to the configuration that ran before")
+    back = command(rollback, "Return to the configuration that ran before")
+    back.add_argument(
+        "--release",
+        action="store_true",
+        help="return to the version before the last update",
+    )
+    new = command(update, "Install a newer release. Goes back if it does not work")
+    new.add_argument("version", help="such as 0.2.1")
+    new.add_argument("--archive", help="use this file instead of downloading it")
+    new.add_argument("--signature", help="the .sigstore.json file of that archive")
+    new.add_argument(
+        "--without-signature",
+        action="store_true",
+        help="install an archive that nobody signed",
+    )
+    new.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace files of MirsOx that you changed",
+    )
     pem = command(certificate, "Install a certificate and show it to visitors")
     pem.add_argument(
         "site", nargs="*", help="every site that the certificate covers by default"
@@ -1112,7 +1395,8 @@ def main():
         signal.signal(number, stop)
     chosen = arguments()
     try:
-        if chosen.command == "check" or not RUNTIME.exists():
+        locked = os.environ.get("MIRSOX_UPDATING")
+        if chosen.command == "check" or locked or not RUNTIME.exists():
             chosen.function(chosen)
         else:
             with alone():

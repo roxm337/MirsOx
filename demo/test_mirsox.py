@@ -1,9 +1,12 @@
 """Unit tests for ./mirsox. No containers. They stop it at every step and start again."""
 
 import contextlib
+import hashlib
 import io
+import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -13,7 +16,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "mirsox"
-NONE = SimpleNamespace()
+NONE = SimpleNamespace(release=False)
 
 
 class Killed(BaseException):
@@ -34,6 +37,7 @@ def load(root):
     module.CERTS = module.RUNTIME / "certs"
     module.HISTORY = module.RUNTIME / "history"
     module.STATE = module.RUNTIME / "state.json"
+    module.RELEASE = root / "release.json"
     module.KEPT = {
         "sites.toml": module.SITES,
         "compose.yaml": module.OWN,
@@ -49,7 +53,7 @@ class Host:
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.running = None
+        self.running = self.version = None
         for path in (".runtime/certs", "config"):
             (self.root / path).mkdir(parents=True)
         self.command = self.process()
@@ -60,9 +64,11 @@ class Host:
 
         def restart(sites):
             module.stopping = True
-            self.running = self.files()
-            if "broken" in self.running[0]:
+            module.remember(unproven=True)
+            self.running, self.version = self.files(), self.program()
+            if "broken" in self.running[0] or "broken" in str(self.version):
                 raise module.Offline("shop: a request through the gateway got 502")
+            module.remember(unproven=None)
             module.stopping = False
 
         def bootstrap(step):
@@ -76,7 +82,27 @@ class Host:
         module.provision = lambda: None
         module.compose = lambda *args, **options: None
         module.stores = lambda: "same"
+        module.images = lambda: None
+        module.verify_signature = lambda archive, signature, version: None
+
+        def start_new_version():
+            # A new process in real life. The same fault ends both.
+            new = self.process()
+            try:
+                new.up(NONE)
+            except new.Problem as problem:
+                print(problem)
+                return 1
+            return 0
+
+        module.start_new_version = start_new_version
         return module
+
+    def program(self):
+        """Every file of MirsOx itself, with its content."""
+        names = ("release.json", "mirsox", "gateway/a.inc", "only-old", "only-new")
+        found = {n: self.root / n for n in names if (self.root / n).exists()}
+        return {name: path.read_text() for name, path in found.items()}
 
     def write(self, name):
         # The number of each file, so that a mixture shows.
@@ -87,7 +113,7 @@ class Host:
         paths = (self.command.SITES, self.command.OWN, self.command.ENV)
         return tuple(path.read_text().strip() for path in paths)
 
-    def run(self, name, stop_after=None, error=Killed):
+    def run(self, name, stop_after=None, error=Killed, options=NONE):
         """Run a command. Optionally end it at the given write. Returns its message."""
         module = self.command = self.process()
         real, count = os.replace, [0]
@@ -113,15 +139,15 @@ class Host:
             contextlib.redirect_stderr(output),
         ):
             try:
-                getattr(module, name)(NONE)
+                getattr(module, name)(options)
             except (module.Problem, Killed, KeyboardInterrupt, OSError) as problem:
                 return str(problem) or type(problem).__name__
         return None
 
-    def writes(self, name):
+    def writes(self, name, options=NONE):
         """How many files a command writes, to stop it at each of them."""
         with mock.patch("os.replace", wraps=os.replace) as replace:
-            self.run(name)
+            self.run(name, options=options)
             return replace.call_count
 
 
@@ -233,6 +259,21 @@ class Configuration(unittest.TestCase):
                                 self.assertIn("runs again", message)
                             self.whole(host, "one", "two", "three")
 
+    def test_the_first_change_can_stop_at_any_moment(self):
+        """Nothing older exists, and the services may run what the files no longer say."""
+        for error in (Killed, KeyboardInterrupt, OSError):
+            host = self.installed("one")
+            host.write("broken")
+            for moment in range(1, host.writes("up") + 1):
+                with self.subTest(error=error.__name__, moment=moment):
+                    host = self.installed("one")
+                    host.write("broken")
+                    host.run("up", moment, error)
+                    message = host.run("rollback")
+                    if message:
+                        self.assertIn("no earlier configuration", message)
+                    self.whole(host, "one")
+
     def test_interrupted_restart_says_what_to_do(self):
         host = self.installed("one")
         module = host.process()
@@ -251,6 +292,224 @@ class Configuration(unittest.TestCase):
         ):
             module.main()
         self.assertIn("Run ./mirsox rollback", str(end.exception))
+
+
+def contents(version, extra, marker=None):
+    """The files of a pretended release."""
+    files = {
+        "mirsox": f"code {version}",
+        "gateway/a.inc": marker or version,
+        extra: "x",
+    }
+    digests = {n: hashlib.sha256(t.encode()).hexdigest() for n, t in files.items()}
+    files["release.json"] = json.dumps({"version": version, "files": digests})
+    return files
+
+
+class Updates(unittest.TestCase):
+    OLD = contents("0.2.0", "only-old")
+    NEW = contents("0.2.1", "only-new")
+    BROKEN = contents("0.2.1", "only-new", "broken")
+
+    def pack(self, host, files, top="mirsox-0.2.1/", kind=tarfile.REGTYPE):
+        path = host.root / ".runtime" / "given.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name, text in files.items():
+                entry = tarfile.TarInfo(top + name)
+                entry.type, entry.linkname = kind, "/etc/passwd"
+                entry.size = len(text) if kind == tarfile.REGTYPE else 0
+                archive.addfile(entry, io.BytesIO(text.encode()))
+        return path
+
+    def options(self, host, files, version="0.2.1", **more):
+        given = {"archive": self.pack(host, files), "signature": None}
+        flags = {"without_signature": True, "overwrite": False, "release": False}
+        return SimpleNamespace(version=version, **{**given, **flags, **more})
+
+    def installed(self):
+        host = Host(self)
+        for name, text in self.OLD.items():
+            path = host.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+        host.write("one")
+        self.assertIsNone(host.run("up"))
+        return host
+
+    def whole(self, host, *allowed):
+        """One version with all of its files, and it is the one that runs."""
+        self.assertIn(host.program(), allowed)
+        self.assertEqual((host.version, host.running), (host.program(), host.files()))
+        self.assertFalse(host.command.edited())
+        self.assertFalse(host.command.unfinished())
+
+    def test_update_and_the_way_back(self):
+        host = self.installed()
+        self.assertIsNone(host.run("update", options=self.options(host, self.NEW)))
+        self.whole(host, self.NEW)
+        # Changes in config afterwards do not hide the former version.
+        for name in ("two", "three"):
+            host.write(name)
+            self.assertIsNone(host.run("up"))
+        back = SimpleNamespace(release=True)
+        self.assertIsNone(host.run("rollback", options=back))
+        self.whole(host, self.OLD)
+        self.assertEqual(host.files(), ("one",) * 3)
+        # As without --release, a second time undoes the first.
+        self.assertIsNone(host.run("rollback", options=back))
+        self.whole(host, self.NEW)
+        self.assertEqual(host.files(), ("three",) * 3)
+
+    def test_without_an_update_there_is_no_earlier_version(self):
+        host = self.installed()
+        host.write("two")
+        self.assertIsNone(host.run("up"))
+        back = SimpleNamespace(release=True)
+        self.assertIn("no earlier version", host.run("rollback", options=back))
+        self.whole(host, self.OLD)
+
+    def test_an_update_that_does_not_work_is_undone(self):
+        host = self.installed()
+        message = host.run("update", options=self.options(host, self.BROKEN))
+        self.assertIn("The files of MirsOx 0.2.0 are back", message)
+        self.whole(host, self.OLD)
+        # Nothing in config changed, so nothing is set aside.
+        self.assertFalse(list(host.command.CONFIG.glob("*.refused")))
+
+    def test_an_update_that_is_refused_before_the_start_leaves_no_files(self):
+        host = self.installed()
+        process, made = host.process, []
+
+        def picky():
+            module = process()
+            made.append(module)
+
+            def refuse(applications=True):
+                raise module.Problem("Port 443 is in use")
+
+            # The second process is the new version.
+            if len(made) == 2:
+                module.checked = refuse
+            return module
+
+        host.process = picky
+        message = host.run("update", options=self.options(host, self.NEW))
+        self.assertIn("The files of MirsOx 0.2.0 are back", message)
+        self.assertEqual(len(made), 2)
+        self.whole(host, self.OLD)
+
+    def test_an_update_can_stop_at_any_moment(self):
+        for error in (Killed, KeyboardInterrupt, OSError):
+            for files in (self.NEW, self.BROKEN):
+                host = self.installed()
+                writes = host.writes("update", self.options(host, files))
+                self.assertGreater(writes, 15)
+                for moment in range(1, writes + 1):
+                    for way_out in ("up", "rollback"):
+                        label = (
+                            error.__name__,
+                            files["gateway/a.inc"],
+                            moment,
+                            way_out,
+                        )
+                        with self.subTest(label):
+                            host = self.installed()
+                            options = self.options(host, files)
+                            host.run("update", moment, error, options)
+                            message = host.run(way_out)
+                            if message:
+                                expected = "runs again|no earlier configuration"
+                                self.assertRegex(message, expected)
+                            self.whole(host, self.OLD, self.NEW)
+
+    def test_only_a_complete_and_unchanged_archive_is_used(self):
+        host = self.installed()
+        changed = {**self.NEW, "gateway/a.inc": "changed"}
+        described = {k: v for k, v in self.NEW.items() if k != "mirsox"}
+        for files, options, text in (
+            (changed, {}, "does not match its own description"),
+            (described, {}, "does not match its own description"),
+            ({**self.NEW, "more": "x"}, {}, "does not match its own description"),
+            ({**self.NEW, "../up": "x"}, {}, "Unexpected entry"),
+            ({**self.NEW, ".env": "x"}, {}, "Unexpected entry"),
+            ({**self.NEW, "config/sites.toml": "x"}, {}, "Unexpected entry"),
+            ({"mirsox": "x"}, {}, "not a release"),
+            (self.OLD, {}, "does not match its own description"),
+            (self.OLD, {"version": "0.2.0"}, "0.2.0 already"),
+            (self.OLD, {"version": "0.2.0-rc.1"}, "0.2.0 already"),
+            (self.OLD, {"version": "../x"}, "Use a version like"),
+        ):
+            with self.subTest(text=text, files=sorted(files), options=options):
+                message = host.run(
+                    "update", options=self.options(host, files, **options)
+                )
+                self.assertIn(text, message)
+                self.whole(host, self.OLD)
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.DIRTYPE):
+            options = self.options(host, self.NEW)
+            options.archive = self.pack(host, {"mirsox": ""}, kind=kind)
+            self.assertIn("Unexpected entry", host.run("update", options=options))
+        options.archive.write_bytes(b"text")
+        self.assertIn("not a release", host.run("update", options=options))
+        options.archive = self.pack(host, self.NEW, top="/mirsox-0.2.1/")
+        self.assertIn("Unexpected entry", host.run("update", options=options))
+        self.whole(host, self.OLD)
+
+    def test_own_changes_and_git_copies_are_kept(self):
+        host = self.installed()
+        (host.root / "gateway/a.inc").write_text("mine")
+        self.assertIsNone(host.run("up"))
+        options = self.options(host, self.NEW)
+        self.assertIn("gateway/a.inc", host.run("update", options=options))
+        self.assertEqual(host.program()["gateway/a.inc"], "mine")
+        options.overwrite = True
+        self.assertIsNone(host.run("update", options=options))
+        self.assertIsNone(host.run("rollback"))
+        self.assertEqual(host.program()["gateway/a.inc"], "mine")
+        host.write("not running")
+        self.assertIn("do not run yet", host.run("update", options=options))
+        (host.root / "release.json").unlink()
+        self.assertIn("comes from git", host.run("update", options=options))
+
+    def test_the_signature_is_checked_before_anything_changes(self):
+        host = self.installed()
+        command = load(host.root)
+        archive = Path("/x/mirsox-0.2.1.tar.gz")
+        signature = Path("/x/mirsox-0.2.1.tar.gz.sigstore.json")
+        answer = SimpleNamespace(returncode=0, stderr="")
+        with mock.patch.object(command, "run", return_value=answer) as run:
+            with contextlib.redirect_stdout(io.StringIO()):
+                command.verify_signature(archive, signature, "0.2.1")
+            given = run.call_args.args
+            signer = given[given.index("--certificate-identity") + 1]
+            self.assertTrue(
+                signer.endswith("/.github/workflows/release.yml@refs/tags/v0.2.1")
+            )
+            answer.returncode, answer.stderr = 1, "no matching identity"
+            with self.assertRaisesRegex(command.Problem, "Nothing was changed"):
+                command.verify_signature(archive, signature, "0.2.1")
+        options = self.options(host, self.NEW, without_signature=False)
+        options.signature = options.archive
+        process = host.process
+
+        def refusing():
+            module = process()
+
+            def refuse(*args):
+                raise module.Problem("The signature is not valid")
+
+            module.verify_signature = refuse
+            return module
+
+        host.process = refusing
+        self.assertIn("signature is not valid", host.run("update", options=options))
+        self.whole(host, self.OLD)
+
+    def test_versions_in_order(self):
+        order = self.installed().command.order
+        names = ["0.2.0-rc.1", "0.2.0", "0.2.1", "0.10.0-rc.1", "0.10.0", "1.0.0"]
+        mixed = [names[i] for i in (3, 1, 5, 0, 4, 2)]
+        self.assertEqual(sorted(mixed, key=order), names)
 
 
 class Certificates(unittest.TestCase):
