@@ -19,8 +19,8 @@ CLIENT = "$server_name:$client_network"
 # The only rules that a signed policy can add. They stop one CRS detection rule from checking
 # named fields below one path, until a date.
 EXCEPTION = re.compile(
-    r"""\s*SecRule REQUEST_FILENAME "@rx \^([A-Za-z0-9/_.~\[\]-]*)\(\?:/\|\$\)" """
-    r""""id:(10[23][0-9]{2}),phase:1,pass,nolog,t:none,chain"\s*"""
+    r"""\s*SecRule REQUEST_FILENAME "@rx \\A((?:[A-Za-z0-9/_~-]|\[\.\])*)\(\?:/\|\\z\)" """
+    r""""id:10[23][0-9]{2},phase:1,pass,nolog,t:none,chain"\s*"""
     r"""SecRule TIME_EPOCH "@lt ([0-9]{1,12})" "t:none,((?:ctl:ruleRemoveTargetById="""
     r"""9(?:1[1-9]|[23][0-9]|4[0-4])[0-9]{3};ARGS:[A-Za-z0-9_.\[\]-]+,?)+)"\s*"""
 )
@@ -292,7 +292,7 @@ class Comparison:
             if not match:
                 rest.append(item)
                 continue
-            path, _, until, removals = match.groups()
+            path, until, removals = match.groups()
             for rule, field in re.findall(r"=([0-9]+);ARGS:([^,]+)", removals):
                 self.exceptions.append(
                     {

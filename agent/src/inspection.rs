@@ -135,9 +135,10 @@ impl Inspection {
                     .iter()
                     .map(|name| format!("ctl:ruleRemoveTargetById={};ARGS:{name}", exception.rule))
                     .collect();
+                // ModSecurity lets ^ and $ match at line breaks inside a path.
                 rules.push(format!(
                     "modsecurity_rules '\n\
-                     SecRule REQUEST_FILENAME \"@rx ^{path}(?:/|$)\" \
+                     SecRule REQUEST_FILENAME \"@rx \\A{path}(?:/|\\z)\" \
                      \"id:{},phase:1,pass,nolog,t:none,chain\"\n\
                      SecRule TIME_EPOCH \"@lt {}\" \"t:none,{}\"\n';\n",
                     FIRST_ID + rules.len(),
@@ -175,13 +176,13 @@ mod tests {
         assert_eq!(
             with(vec![exception(942100, "/api/v1.2", "json.text")]).settings(),
             "modsecurity_rules '\n\
-             SecRule REQUEST_FILENAME \"@rx ^/api/v1[.]2(?:/|$)\" \
+             SecRule REQUEST_FILENAME \"@rx \\A/api/v1[.]2(?:/|\\z)\" \
              \"id:10200,phase:1,pass,nolog,t:none,chain\"\n\
              SecRule TIME_EPOCH \"@lt 1800000000\" \
              \"t:none,ctl:ruleRemoveTargetById=942100;ARGS:json.text\"\n';\n"
         );
         let whole = with(vec![exception(942100, "/", "comment[body]")]).settings();
-        assert!(whole.contains("\"@rx ^(?:/|$)\""));
+        assert!(whole.contains("\"@rx \\A(?:/|\\z)\""));
         assert!(whole.contains(";ARGS:comment[body]\""));
         assert_eq!(Inspection::default().settings(), "");
     }
