@@ -49,6 +49,9 @@ def issue(folder, name, *hosts, days=90):
 class Server:
     """A clean copy of the project, as an operator would have on a new server."""
 
+    # How this version creates its first account
+    enroll = ("enroll", "alice")
+
     def __init__(self, folder):
         self.root = Path(folder) / "mirsox"
         self.files = Path(folder) / "certificates"
@@ -139,11 +142,11 @@ class Server:
         finally:
             conn.close()
 
-    def owner(self, name="alice"):
+    def owner(self):
         """Enroll the first owner, sign in and return the session."""
         command = ["docker", "compose", "exec", "-T", "control", "control"]
         done = subprocess.run(
-            [*command, "account", "enroll", name],
+            [*command, "account", *self.enroll],
             cwd=self.root,
             env=self.env,
             input=PASSWORD + "\n",
@@ -152,7 +155,7 @@ class Server:
             capture_output=True,
         )
         self.key = done.stdout.split()[-1]
-        return self.sign_in(name)
+        return self.sign_in()
 
     def sign_in(self, name="alice"):
         data = {"name": name, "password": PASSWORD, "code": code(self.key)}
