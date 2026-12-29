@@ -360,7 +360,9 @@ def judged(inventory, rows, cases, observed):
         )
         if marked[by] != expected:
             failures.append(f"{marked[by]} verification records answered by {by}")
-    refusals = [c for c in cases.values() if c["class"] == "verification" and c["rules"]]
+    refusals = [
+        c for c in cases.values() if c["class"] == "verification" and c["rules"]
+    ]
     for row in undeclared:
         named = any(set(case["rules"]) <= set(row["rules"]) for case in refusals)
         if row["verification"] and row["layer"] == "crs" and not named:
