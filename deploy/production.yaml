@@ -1,0 +1,37 @@
+# Production profile, on top of compose.yaml. ./mirsox init selects both in .env.
+# Needs Docker Compose 2.24.4 or newer. Put your own changes in config/compose.yaml.
+services:
+  # No sample applications.
+  catalog: !reset null
+  forum: !reset null
+
+  bootstrap:
+    volumes:
+      - ./config/sites.toml:/config/sites.toml:ro
+
+  # Named accounts only. The shared tokens are off and never created.
+  control:
+    environment:
+      WAF_SHARED_TOKENS: "0"
+    secrets: !override [db_control, redis_control, redis_metrics, policy_signing]
+
+  gateway:
+    depends_on: !override
+      agent: {condition: service_healthy}
+    # config/compose.yaml adds the networks of applications that run in containers.
+    networks: !override [edge]
+    # An address limits where the gateway listens, such as WAF_TLS_PORT=192.0.2.10:443
+    ports: !override
+      - "${WAF_HTTP_PORT:-80}:8080"
+      - "${WAF_TLS_PORT:-443}:8443"
+    volumes:
+      # A certificate tool writes its challenge files here. nginx serves them on port 80.
+      - ./.runtime/acme:/acme:ro
+
+networks:
+  catalog: !reset null
+  forum: !reset null
+
+secrets:
+  admin_token: !reset null
+  viewer_token: !reset null
