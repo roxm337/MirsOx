@@ -102,4 +102,8 @@ jobs:
   integration:
     name: Integration
     needs: image
+    # The shared workflow can also read a stored image, for a release.
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/suites.yml
