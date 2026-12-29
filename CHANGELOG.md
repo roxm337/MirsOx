@@ -54,6 +54,7 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 
 ### Changed
 
+- Every third-party image is pinned to its exact content, so a build changes only when we change it.
 - The gateway allows 4,096 connections per worker, up from 1,024.
 - The gateway waits longer for a policy agent that hangs, 3 seconds with the default body limit instead of 0.5.
 - `localhost` is no longer accepted as an origin.
