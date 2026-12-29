@@ -41,7 +41,7 @@ Run the fast checks before every commit.
 (cd agent && cargo fmt --check)
 (cd agent && cargo clippy --locked --all-targets -- -D warnings)
 (cd agent && cargo test --locked)
-uvx ruff check demo mirsox
+uvx ruff check demo deploy mirsox
 python3 -m unittest discover -s demo -p 'test_*.py'
 ```
 
@@ -69,6 +69,7 @@ uv run --frozen python demo/verify.py
 | `verify_production.py` | A clean production install, certificates and port 80 |
 | `verify_rollback.py` | Changes that fail, rollback across renamed routes and a restore |
 | `verify_adoption.py` | Moving an installation from the demo profile |
+| `verify_update.py` | Release archives: install, update, a broken release and the way back |
 | `verify_ingress.py` | The [acceptance matrix](guides/ingress.md#acceptance-check): every route class, protocol and refusal, reconciled by request |
 
 GitHub runs all of them on every pull request.
@@ -82,6 +83,17 @@ GitHub runs all of them on every pull request.
 5. Write commit subjects as [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(agent): reject empty route paths`.
 
 Never commit `.runtime/`, `.env`, GeoIP databases, tokens or real client addresses. Use the documentation ranges in examples: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`.
+
+## Make a release
+
+For maintainers. A tag starts everything, and nothing is public until step 4.
+
+1. Set the version in `agent/Cargo.toml`, run `cargo check` to update `Cargo.lock`, and turn **Unreleased** in the changelog into the version and date. Merge that.
+2. Tag a release candidate, such as `v0.2.0-rc.1`, and push the tag. The [release workflow](.github/workflows/release.yml) builds one image, runs every suite on it for both processor types, scans it and prepares a signed draft.
+3. Install the draft on a test server with [the guide](guides/production.md), and update an installation of the former release.
+4. Tag the version, such as `v0.2.0`, and push the tag. Edit the notes of the new draft and publish it.
+
+The package `ghcr.io/roxm337/mirsox` must be public. GitHub creates it as private with the first release, and only the owner can change that in the package settings.
 
 ## License
 

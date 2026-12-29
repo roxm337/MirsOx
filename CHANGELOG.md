@@ -8,6 +8,13 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 
 ### Added
 
+**Signed releases**
+
+- Releases are signed archives. Anyone can check that GitHub built one from this repository, without a GitHub account. See [Install on a server](guides/production.md).
+- `./mirsox update` checks the signature of a new release, installs it and returns to the former version if it does not work. `./mirsox rollback --release` goes back later.
+- Ready-made images for Intel/AMD and ARM servers, with a list of their parts.
+- `./mirsox init --from` brings an installation over from another folder.
+
 **Production profile**
 
 - `./mirsox` installs MirsOx on a server without the demo applications and without shared tokens. It checks the configuration, certificates and applications before anything changes, and returns to the former configuration if a new one does not work. See [Install on a server](guides/production.md).
@@ -55,6 +62,7 @@ Read the [upgrade steps](guides/operations.md#upgrade-or-redeploy) first. Run `.
 ### Changed
 
 - Every third-party image is pinned to its exact content, so a build changes only when we change it.
+- The MirsOx image has no shell and no package manager. `docker compose exec agent sh` no longer works.
 - The gateway allows 4,096 connections per worker, up from 1,024.
 - The gateway waits longer for a policy agent that hangs, 3 seconds with the default body limit instead of 0.5.
 - `localhost` is no longer accepted as an origin.
