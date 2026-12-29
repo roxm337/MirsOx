@@ -1,0 +1,72 @@
+# Tests the real archive of a release, also while it is a draft.
+name: Test a draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the release, such as 0.2.0-rc.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: Download and verify the archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # GitHub shows drafts only to those who can write.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]]
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir draft
+      - name: Verify
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          (cd draft && sha256sum --check SHA256SUMS)
+          python3 deploy/check_signature.py "draft/mirsox-$VERSION.tar.gz" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft
+          path: draft/mirsox-*.tar.gz
+          retention-days: 1
+
+  upgrade:
+    name: Move v0.1.2 on ${{ matrix.runner }}
+    needs: archive
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft
+          path: draft
+      - name: Move an installation to the archive and back
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          image=$(tar -xzOf "draft/mirsox-$VERSION.tar.gz" "mirsox-$VERSION/release.json" | jq -er .image)
+          # The sample application of the suite comes from the same image.
+          docker pull --quiet "$image"
+          docker tag "$image" mirsox-agent:dev
+          MIRSOX_ARCHIVE="$PWD/draft/mirsox-$VERSION.tar.gz" uv run --frozen python demo/verify_upgrade.py
