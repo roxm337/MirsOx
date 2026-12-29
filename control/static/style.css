@@ -1560,6 +1560,11 @@ tr[data-event] {
 .resourcePanel {
   font-variant-numeric: tabular-nums;
 }
+.resourcePanel .pair + .pair,
+.resourcePanel .pair + h3,
+.resourcePanel .pair + p {
+  margin-top: 16px;
+}
 .resourceGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));

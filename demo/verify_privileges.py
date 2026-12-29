@@ -68,6 +68,10 @@ def run():
         ("control", "traffic", "DELETE"),
         ("control", "revisions", "UPDATE"),
         ("control", "audit", "DELETE"),
+        ("control", "access_log", "DELETE"),
+        ("control", "access_log", "UPDATE"),
+        ("collector", "access_log", "INSERT"),
+        ("collector", "access_log", "SELECT"),
     ]:
         assert (
             sql(f"SELECT has_table_privilege('waf_{role}','{table}','{privilege}')")

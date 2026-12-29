@@ -3,6 +3,8 @@ proxy_set_header Connection "";
 proxy_pass http://waf_checks/internal/v1/check;
 proxy_method POST;
 proxy_pass_request_body off;
+# The application route has already limited the body, which stays out of this request.
+client_max_body_size 0;
 proxy_pass_request_headers off;
 proxy_set_header Content-Length "";
 proxy_set_header X-Route $route_id;
@@ -10,7 +12,6 @@ proxy_set_header X-Client $remote_addr;
 proxy_set_header X-Request-Id $main_id;
 proxy_set_header User-Agent $http_user_agent;
 proxy_connect_timeout 100ms;
-proxy_read_timeout 500ms;
 proxy_send_timeout 200ms;
 proxy_next_upstream off;
 proxy_set_header X-Waf-Method $waf_method;

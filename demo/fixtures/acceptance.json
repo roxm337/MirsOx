@@ -1,0 +1,268 @@
+{
+  "generation": "508359134ed27ea67641387bed46e695728d11ad4f1bb95fc353bf638f066690",
+  "listeners": [
+    {
+      "action": "reject_handshake_or_421",
+      "bind": "8443",
+      "class": "default_reject",
+      "owner": "gateway"
+    },
+    {
+      "action": "reject_handshake_or_421",
+      "bind": "[::]:8443",
+      "class": "default_reject",
+      "owner": "gateway",
+      "requires": "ipv6"
+    },
+    {
+      "action": "check_generation",
+      "bind": "127.0.0.1:8090",
+      "class": "health",
+      "match": "= /ready",
+      "owner": "agent"
+    },
+    {
+      "action": "request_counter",
+      "bind": "127.0.0.1:8090",
+      "class": "health",
+      "match": "= /status",
+      "owner": "gateway"
+    },
+    {
+      "action": "404",
+      "bind": "127.0.0.1:8090",
+      "class": "local_reject",
+      "match": "/",
+      "owner": "gateway"
+    }
+  ],
+  "per_site": [
+    {
+      "action": "policy_decision",
+      "class": "internal",
+      "match": "= /_waf_check",
+      "owner": "agent"
+    },
+    {
+      "action": "verify_ticket",
+      "checks": [
+        "post",
+        "burst",
+        "1k_limit",
+        "crs"
+      ],
+      "class": "verification",
+      "match": "= /_waf_verify",
+      "owner": "agent"
+    },
+    {
+      "action": "refuse_or_challenge",
+      "class": "error",
+      "match": "@refused",
+      "owner": "gateway"
+    },
+    {
+      "action": "503",
+      "class": "error",
+      "match": "@unavailable",
+      "owner": "gateway"
+    },
+    {
+      "action": "403",
+      "class": "error",
+      "match": "@unverified",
+      "owner": "gateway"
+    }
+  ],
+  "protocols": [
+    "http/1.1",
+    "h2"
+  ],
+  "schema": 1,
+  "sites": [
+    {
+      "checks": [
+        "sni",
+        "host",
+        "path"
+      ],
+      "client_identity": "peer",
+      "host": "shop.test",
+      "locations": [
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "exact",
+          "match": "= /login",
+          "owner": "gateway",
+          "route": "login",
+          "websocket_handshake": false
+        },
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "prefix",
+          "match": "^~ /login/",
+          "owner": "gateway",
+          "route": "login",
+          "websocket_handshake": false
+        },
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "fallback",
+          "match": "/",
+          "owner": "gateway",
+          "route": "pages",
+          "websocket_handshake": false
+        }
+      ],
+      "origin": {
+        "port": 8000,
+        "resolve": false,
+        "service": "catalog",
+        "tls": false
+      },
+      "path_parameters": false,
+      "site": "shop"
+    },
+    {
+      "checks": [
+        "sni",
+        "host",
+        "path"
+      ],
+      "client_identity": "peer",
+      "host": "community.test",
+      "locations": [
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "exact",
+          "match": "= /chat",
+          "owner": "gateway",
+          "route": "chat",
+          "websocket_handshake": true
+        },
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "prefix",
+          "match": "^~ /chat/",
+          "owner": "gateway",
+          "route": "chat",
+          "websocket_handshake": true
+        },
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "fallback",
+          "match": "/",
+          "owner": "gateway",
+          "route": "pages",
+          "websocket_handshake": false
+        }
+      ],
+      "origin": {
+        "port": 8000,
+        "resolve": false,
+        "service": "forum",
+        "tls": false
+      },
+      "path_parameters": false,
+      "site": "community"
+    },
+    {
+      "checks": [
+        "sni",
+        "host",
+        "path"
+      ],
+      "client_identity": "peer",
+      "host": "docs.test",
+      "locations": [
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "exact",
+          "match": "= /manual",
+          "owner": "gateway",
+          "route": "manual",
+          "websocket_handshake": false
+        },
+        {
+          "action": "forward",
+          "body_limit": 1048576,
+          "checks": [
+            "burst",
+            "connections",
+            "crs",
+            "agent"
+          ],
+          "class": "prefix",
+          "match": "^~ /manual/",
+          "owner": "gateway",
+          "route": "manual",
+          "websocket_handshake": false
+        },
+        {
+          "action": "404",
+          "class": "local_reject",
+          "match": "/",
+          "owner": "gateway"
+        }
+      ],
+      "origin": {
+        "port": 8000,
+        "resolve": false,
+        "service": "catalog",
+        "tls": false
+      },
+      "path_parameters": true,
+      "site": "docs"
+    }
+  ],
+  "sites_conf_sha256": "cdc5c66406403be63287b07d7926c5b1d32552f8c170841dbe9dad2689eee6e7"
+}

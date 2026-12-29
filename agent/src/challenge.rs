@@ -74,6 +74,16 @@ async fn exchange(app: App, headers: HeaderMap) -> Option<Response> {
         return None;
     }
     let policy = snapshot.sites.get(site)?;
+    let mut db = app.db;
+    let subject = mirsox_agent::client_subject(ip);
+    let ban: (Option<redis::Value>,) = redis::cmd("MGET")
+        .arg(format!("waf:v1:{site}:ban:{subject}"))
+        .query_async(&mut db)
+        .await
+        .ok()?;
+    if ban.0.is_some() {
+        return None;
+    }
     let ua = headers.get("user-agent").map_or(&[][..], |v| v.as_bytes());
     let binding = app.key.bind(site, policy.revision, ip, ua);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -82,7 +92,6 @@ async fn exchange(app: App, headers: HeaderMap) -> Option<Response> {
         return None;
     }
     let nonce = ticket.split('.').nth(1)?;
-    let mut db = app.db;
     let used: Option<String> = redis::cmd("SET")
         .arg(format!("waf:v1:{site}:used:{nonce}"))
         .arg(1)

@@ -1,4 +1,5 @@
 mod challenge;
+mod exceptions;
 #[cfg(test)]
 mod feed_benchmark;
 mod gate;
@@ -11,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use exceptions::Exceptions;
 use policy::{Feeds, Match, Snapshot};
 use redis::{Script, aio::ConnectionManager};
 use std::{
@@ -40,6 +42,7 @@ struct App {
     limits: ConnectionManager,
     policy: watch::Receiver<Arc<Snapshot>>,
     feeds: watch::Receiver<Arc<Feeds>>,
+    exceptions: Arc<Exceptions>,
 }
 
 type Stamp = (u64, i64, i64);
@@ -131,10 +134,10 @@ fn attributed(
 
 async fn decide(
     app: &App,
+    snapshot: &Snapshot,
     headers: HeaderMap,
-    redis_elapsed: &mut Option<Duration>,
+    calls: &mut gate::Calls,
 ) -> Option<Response> {
-    let snapshot = app.policy.borrow().clone();
     if header(&headers, "x-generation")? != snapshot.generation {
         return None;
     }
@@ -155,7 +158,11 @@ async fn decide(
     use mirsox_agent::rules::Action;
     let agent = String::from_utf8_lossy(ua);
     let feeds = app.feeds.borrow().clone();
-    let rule = if policy.rules.is_empty() {
+    let paths: mirsox_agent::paths::Paths = match headers.get("x-waf-paths") {
+        Some(raw) => serde_json::from_slice(raw.as_bytes()).ok()?,
+        None => Default::default(),
+    };
+    let rule = if policy.rules.is_empty() && paths.is_default() {
         None
     } else {
         let method = header(&headers, "x-waf-method")?;
@@ -164,6 +171,9 @@ async fn decide(
             return None;
         }
         let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
+        let Some(normal) = paths.normalize(&path) else {
+            return Some(deny("path"));
+        };
         // A stray byte must not hide a header from a block rule.
         let text = |name: &str| {
             headers
@@ -175,7 +185,9 @@ async fn decide(
                 geo: &app.geo.borrow(),
                 route,
                 method,
+                paths: &paths,
                 path: &path,
+                normal: &normal,
                 content_type: &text("x-waf-content-type"),
                 accept: &text("x-waf-accept"),
                 agent: &agent,
@@ -254,20 +266,22 @@ async fn decide(
     let outcome: redis::RedisResult<(i64, i32, i32)> = async {
         if active {
             // The score needs the recent CRS signal before the quota script can run.
-            let (ban, recent): Guard = guard.query_async(&mut db).await?;
+            let (ban, recent): Guard = calls.cache.time(guard.query_async(&mut db)).await?;
             if ban.is_some() {
                 return Ok(BANNED);
             }
             quota.arg(u8::from(recent.is_some()));
-            return quota.invoke_async(&mut limits).await;
+            return calls.limits.time(quota.invoke_async(&mut limits)).await;
         }
         // Ask both stores at once, so the ban check adds no waiting time.
-        let ((ban, _), usage): (Guard, _) =
-            tokio::try_join!(guard.query_async(&mut db), quota.invoke_async(&mut limits))?;
+        let ((ban, _), usage): (Guard, _) = tokio::try_join!(
+            calls.cache.time(guard.query_async(&mut db)),
+            calls.limits.time(quota.invoke_async(&mut limits))
+        )?;
         Ok(if ban.is_some() { BANNED } else { usage })
     }
     .await;
-    *redis_elapsed = Some(start.elapsed());
+    calls.total = Some(start.elapsed());
     let (result, score, flags): (i64, i32, i32) = match outcome {
         Ok(outcome) => outcome,
         Err(_) => return Some(unavailable("redis-error")),
@@ -318,14 +332,21 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     let _slot = match app.gate.enter().await {
         Ok(slot) => slot,
         Err(cause) => {
-            app.gate.record(start, None, None, Some(cause));
+            app.gate
+                .record(start, None, &gate::Calls::default(), Some(cause));
             return unavailable(cause);
         }
     };
     let entered = Instant::now();
-    let mut redis = None;
+    let mut calls = gate::Calls::default();
     let budget = Duration::from_millis(300).saturating_sub(start.elapsed());
-    let mut response = match timeout(budget, decide(&app, headers, &mut redis)).await {
+    let snapshot = app.policy.borrow().clone();
+    // Name the revision that this very check uses, even if another one loads meanwhile.
+    let revision = header(&headers, "x-site")
+        .and_then(|site| snapshot.sites.get(site))
+        .map(|policy| policy.revision);
+    let decision = decide(&app, &snapshot, headers, &mut calls);
+    let mut response = match timeout(budget, decision).await {
         Ok(Some(response)) => response,
         Ok(None) => unavailable("invalid-check"),
         Err(_) => unavailable("agent-timeout"),
@@ -333,17 +354,27 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     app.gate.record(
         start,
         Some(entered),
-        redis,
+        &calls,
         header(response.headers(), "x-waf-failure"),
     );
-    response.headers_mut().insert(
+    let metadata = response.headers_mut();
+    metadata.insert(
         "x-waf-check-us",
         (start.elapsed().as_micros() as u64).into(),
     );
+    if let Some(revision) = revision {
+        metadata.insert("x-waf-revision", revision.into());
+    }
     response
 }
 
+// The gateway says which exceptions it runs, whatever the outcome of the check.
 async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
+    app.exceptions.loaded(
+        header(&headers, "x-waf-rules").unwrap_or_default(),
+        header(&headers, "x-waf-unknown-rules").unwrap_or_default(),
+        Instant::now(),
+    );
     if header(&headers, "x-generation") != Some(app.policy.borrow().generation.as_str()) {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -361,11 +392,50 @@ async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
     }
 }
 
+async fn refused(State(app): State<App>, headers: HeaderMap) -> StatusCode {
+    if let Some(version) = header(&headers, "x-waf-rules") {
+        app.exceptions.refused(version);
+    }
+    StatusCode::NO_CONTENT
+}
+
+// Write the exceptions of each new policy, and try again until that works. Meanwhile the
+// gateway keeps the former ones, and the console shows that.
+async fn hand_over(mut app: App) {
+    loop {
+        let sites = app.policy.borrow_and_update().exceptions();
+        let exceptions = app.exceptions.clone();
+        match tokio::task::spawn_blocking(move || exceptions.publish(&sites)).await {
+            Ok(Ok(())) => {
+                if app.policy.changed().await.is_err() {
+                    return;
+                }
+            }
+            _ => {
+                eprintln!("Could not write the CRS exceptions. Trying again");
+                sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+}
+
 async fn heartbeat(mut app: App) {
     let mut meter = mirsox_agent::resources::Meter::default();
     loop {
         let mut pipeline = redis::pipe();
-        for (site, policy) in &app.policy.borrow().sites {
+        let policy = app.policy.borrow().clone();
+        let report =
+            app.exceptions
+                .report(policy.sites.keys(), &policy.exceptions(), Instant::now());
+        // Before the revisions below, so that a new one never appears with an old state.
+        pipeline
+            .cmd("SET")
+            .arg("waf:v1:system:exceptions")
+            .arg(report.summary.to_string())
+            .arg("EX")
+            .arg(10)
+            .ignore();
+        for (site, policy) in &policy.sites {
             pipeline
                 .cmd("SET")
                 .arg(format!("waf:v1:{site}:applied"))
@@ -383,7 +453,9 @@ async fn heartbeat(mut app: App) {
             .arg(10)
             .ignore();
         let mut sample = meter.sample();
-        sample.enforcement = Some(app.gate.snapshot());
+        let mut enforcement = app.gate.snapshot();
+        enforcement.exceptions_behind = report.behind;
+        sample.enforcement = Some(enforcement);
         pipeline
             .cmd("SET")
             .arg("waf:v1:system:resources")
@@ -425,9 +497,11 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         key: Arc::new(challenge::Key::new()?),
         geo: mirsox_agent::geo::Geo::watch(false)?,
         db: mirsox_agent::cache("agent")?
-            .get_connection_manager()
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
             .await?,
-        limits: mirsox_agent::limits()?.get_connection_manager().await?,
+        limits: mirsox_agent::limits()?
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
+            .await?,
         policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
             let next = read_policy(file)?;
             if next.generation == current.generation
@@ -449,7 +523,15 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
             },
             read_feeds,
         ),
+        exceptions: Arc::new(Exceptions::new(exceptions::FOLDER)),
     };
+    // Before the gateway starts, so that it begins with these exceptions. Enforcement must
+    // start in any case, and hand_over tries again.
+    let current = app.policy.borrow().exceptions();
+    if let Err(error) = app.exceptions.publish(&current) {
+        eprintln!("Could not write the CRS exceptions: {error}");
+    }
+    tokio::spawn(hand_over(app.clone()));
     tokio::spawn(heartbeat(app.clone()));
     if fs::exists(SOCKET)? {
         fs::remove_file(SOCKET)?;
@@ -473,8 +555,10 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         .with_state(app.clone());
     let router = Router::new()
         .route("/ready", get(ready))
+        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/internal/v1/verify", post(challenge::verify))
         .route("/internal/v1/check", post(check))
+        .route("/internal/v1/refused", post(refused))
         .with_state(app);
     tokio::try_join!(async { axum::serve(listener, router).await }, async {
         axum::serve(intel, queries).await

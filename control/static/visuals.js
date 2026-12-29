@@ -63,6 +63,7 @@ export const reasons = {
   quota: "Route quota",
   burst: "Burst limit",
   inspection: "WAF inspection",
+  response: "Response inspection",
   size: "Body size",
   gateway: "Gateway",
   upstream: "Upstream error",

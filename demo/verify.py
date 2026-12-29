@@ -52,6 +52,17 @@ def eventually(probe, timeout=30):
     raise TimeoutError("Service or policy did not become ready")
 
 
+# nginx also has the script that loads CRS exceptions as a child process.
+WORKERS = (
+    "for p in $(cat /proc/1/task/1/children); do"
+    " if grep -qs 'nginx: worker' /proc/$p/cmdline; then echo $p; fi; done"
+)
+
+
+def workers():
+    return set(compose("exec", "-T", "gateway", "sh", "-c", WORKERS).split())
+
+
 def run():
     port = int(compose("port", "gateway", "8443").split(":")[-1])
     admin = int(compose("port", "control", "8000").split(":")[-1])
@@ -116,7 +127,22 @@ def run():
     assert visit(host="community.test", ua="ExampleBot")[0] == 200
     assert visit(body='{"input":"ordinary text"}')[0] == 200
     assert visit(body='{"input":"<script>alert(1)</script>"}')[0] == 403
-    assert "private-test-marker" not in compose("logs", "gateway")
+    # A response that CRS stops makes nginx log a serious error for that request.
+    try:
+        visit("/listing?probe=private-test-marker")
+        raise AssertionError("CRS was expected to stop this response")
+    except http.client.HTTPException:
+        pass
+    eventually(lambda: "Gateway alert" in compose("logs", "collector"))
+    logs = compose("logs", "--no-log-prefix")
+    assert "private-test-marker" not in logs
+    assert not re.search(rf"(?<![\d.]){re.escape(peer)}(?![\d.])", logs)
+    eventually(lambda: api("shop/events?reason=response")["events"])
+    stopped = api("shop/events?reason=response")["events"]
+    assert [(e["action"], e["status"]) for e in stopped] == [("blocked", 403)]
+    assert stopped[0]["crs"]["blocking_rule"] == 959100
+    assert [r["id"] for r in stopped[0]["crs"]["rules"]] == [950130]
+    assert not api("shop/events?action=error")["events"]
     for origin in ("forum", "catalog", "cache", "limits", "db", "agent"):
         service = json.loads(compose("ps", "--format", "json", origin))
         assert not any(p.get("PublishedPort") for p in service.get("Publishers") or [])

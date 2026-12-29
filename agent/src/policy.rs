@@ -3,13 +3,14 @@ use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::IpAddr,
     sync::{Arc, LazyLock},
 };
 
 use mirsox_agent::{
     Budget, Group, Mode,
+    inspection::Inspection,
     rules::{Action, Rule},
 };
 
@@ -151,12 +152,25 @@ pub struct Policy {
     pub quotas: HashMap<String, Budget>,
     filters: HashMap<Group, Mode>,
     networks: HashMap<Group, Ranges>,
+    #[serde(default)]
+    pub crs: Inspection,
 }
 
 #[derive(Deserialize)]
 pub struct Snapshot {
     pub generation: String,
     pub sites: HashMap<String, Policy>,
+}
+
+impl Snapshot {
+    /// The nginx settings of each site with CRS exceptions.
+    pub fn exceptions(&self) -> BTreeMap<String, String> {
+        let settings = self.sites.iter().map(|(id, p)| (id, p.crs.settings()));
+        settings
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(id, text)| (id.clone(), text))
+            .collect()
+    }
 }
 
 static BOT: LazyLock<Regex> = LazyLock::new(|| {
@@ -217,7 +231,11 @@ pub struct Request<'a> {
     pub geo: &'a mirsox_agent::geo::Geo,
     pub route: &'a str,
     pub method: &'a str,
+    pub paths: &'a mirsox_agent::paths::Paths,
+    /// The path as sent, decoded once.
     pub path: &'a [u8],
+    /// The path that the origin serves for it.
+    pub normal: &'a [u8],
     pub content_type: &'a str,
     pub accept: &'a str,
     pub agent: &'a str,
@@ -244,9 +262,7 @@ impl Policy {
                 || r.method.as_ref().is_some_and(|v| v != req.method)
                 || r.network.is_some_and(|net| !net.contains(&req.ip))
                 || r.path.as_ref().is_some_and(|p| {
-                    !req.path
-                        .strip_prefix(p.as_bytes())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+                    !req.paths.covers(p, req.path) && !req.paths.covers(p, req.normal)
                 })
                 || r.content_type
                     .as_ref()
@@ -473,5 +489,41 @@ mod tests {
             policy.classify(ip, "Mozilla/5.0", &feeds, 90, None).0,
             Match::Allow("allow")
         ));
+    }
+
+    #[test]
+    fn path_rules_follow_the_paths_of_the_origin() {
+        let policy: Policy = serde_json::from_str(
+            r#"{"revision":1,"quotas":{},"networks":{},"filters":{},
+            "rules":[{"id":"deny","action":"block","path":"/Admin"}]}"#,
+        )
+        .unwrap();
+        let geo = mirsox_agent::geo::Geo::open().unwrap();
+        let blocked = |paths: &str, path: &str| {
+            let paths: mirsox_agent::paths::Paths = serde_json::from_str(paths).unwrap();
+            let request = Request {
+                geo: &geo,
+                route: "pages",
+                method: "GET",
+                paths: &paths,
+                path: path.as_bytes(),
+                normal: &paths.normalize(path.as_bytes()).unwrap(),
+                content_type: "",
+                accept: "",
+                agent: "",
+                ip: "192.0.2.1".parse().unwrap(),
+                now: 1,
+            };
+            policy.matching_rule(&request, &Feeds::empty()).is_some()
+        };
+        assert!(blocked("{}", "/Admin/users"));
+        for path in ["/admin", "/index.php/Admin", "/Administrator"] {
+            assert!(!blocked("{}", path), "{path}");
+        }
+        let origin = r#"{"ignore_case":true,"aliases":{"/index.php":"/"}}"#;
+        for path in ["/admin", "/ADMIN/users", "/Index.php/admin/users"] {
+            assert!(blocked(origin, path), "{path}");
+        }
+        assert!(!blocked(origin, "/index.php/administrator"));
     }
 }

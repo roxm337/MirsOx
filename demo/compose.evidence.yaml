@@ -1,0 +1,15 @@
+# Opt in only on isolated, disposable demo sites. No published diagnostic port.
+services:
+  gateway:
+    volumes:
+      - ./demo/REQUEST-901-MIRSOX.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-901-MIRSOX.conf:ro
+      - ./demo/evidence.conf:/etc/nginx/conf.d/mirsox-evidence.conf:ro
+  collector:
+    environment:
+      MIRSOX_DEMO_RECEIPTS: "1"
+  catalog:
+    environment:
+      MIRSOX_DEMO_RECEIPTS: "1"
+  forum:
+    environment:
+      MIRSOX_DEMO_RECEIPTS: "1"

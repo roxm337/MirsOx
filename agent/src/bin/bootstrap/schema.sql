@@ -17,6 +17,10 @@ ALTER TABLE traffic ADD COLUMN IF NOT EXISTS risk jsonb;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS bot_source text;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS rule_id text;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS crs jsonb;
+-- What decided the request. Rows from before 0.2 keep nulls.
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS revision bigint;
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS generation text;
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS engine text;
 CREATE INDEX IF NOT EXISTS traffic_crs_seq ON traffic(seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
 CREATE INDEX IF NOT EXISTS traffic_crs_client_at ON traffic(site,client,at,seq)
@@ -158,3 +162,15 @@ CREATE TABLE IF NOT EXISTS console_sessions (
 );
 CREATE INDEX IF NOT EXISTS console_expiry ON console_sessions(expires);
 CREATE INDEX IF NOT EXISTS console_owner ON console_sessions(name);
+
+-- Sign-ins and account changes for the whole installation. Failed sign-ins share one row
+-- per account, reason and hour, so guessing cannot fill the table.
+CREATE TABLE IF NOT EXISTS access_log (
+    seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at timestamptz NOT NULL DEFAULT now(), operation text NOT NULL,
+    account text, detail text NOT NULL DEFAULT '',
+    hour timestamptz, attempts bigint NOT NULL DEFAULT 1, latest timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS access_failures
+    ON access_log(hour,detail,coalesce(account,'')) WHERE hour IS NOT NULL;
+ALTER TABLE investigations ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;

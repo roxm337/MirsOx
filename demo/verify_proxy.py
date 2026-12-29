@@ -187,6 +187,20 @@ asn=15169
         assert any(a["operation"] == "Automatic ban applied" for a in api("audit"))
         print("Opt-in CRS ban, expiry, escalation and audit passed")
 
+        # A banned client that keeps attacking must not write to the audit log.
+        loud = "198.51.100.8"
+        for _ in range(2):
+            assert visit(loud, fixture=True) == "403:"
+        eventually(lambda: active(loud))
+        for _ in range(4):
+            assert visit(loud, fixture=True) == "403:"
+        eventually(lambda: not active(loud), 12)
+        operations = [a["operation"] for a in api("audit") if a["subject"] == loud]
+        assert "Automatic ban applied" in operations
+        assert "Active ban preserved" not in operations, operations
+        assert len(operations) <= 4, operations
+        print("Attacks during a ban leave no audit entries")
+
         # One IPv6 customer controls a /64. Changing address must not avoid a ban.
         network = "2001:db8:5:6:"
         for host_part in (":1", "a:b:c:d"):

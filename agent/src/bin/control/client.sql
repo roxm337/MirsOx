@@ -8,6 +8,8 @@ WITH history AS MATERIALIZED (
 )
 SELECT json_build_object(
     'reference',$2::text,'first',min(at),'last',max(at),'total',count(*),
+    'cutoff',(SELECT discarded_through FROM traffic_cutoffs WHERE site=$1
+        AND discarded_through>now()-interval '7 days'),
     'denied',count(*) FILTER (WHERE action IN ('blocked','limited')),
     'crs',count(*) FILTER (WHERE inspection AND action='blocked' AND reason='inspection'),
     'address',(SELECT host(address) FROM recent_clients

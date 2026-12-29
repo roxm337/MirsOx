@@ -9,7 +9,7 @@ import ssl
 import subprocess
 import urllib.request
 
-from verify import ROOT, compose, eventually
+from verify import ROOT, compose, eventually, workers
 
 
 def run():
@@ -32,10 +32,6 @@ def run():
 
     def sql(query):
         return compose("exec", "-T", "db", "psql", "-U", "waf", "-qAt", "-c", query)
-
-    def workers():
-        children = compose("exec", "-T", "gateway", "cat", "/proc/1/task/1/children")
-        return set(children.split())
 
     def visit(bot=False):
         conn = http.client.HTTPSConnection("shop.test", port, context=ctx, timeout=3)

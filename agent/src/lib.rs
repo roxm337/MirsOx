@@ -1,6 +1,10 @@
 //! Shared deployment contract for the management service and collector.
 pub mod geo;
+pub mod inspection;
+pub mod limits;
+pub mod paths;
 pub mod resources;
+pub mod routes;
 pub mod rules;
 pub mod signed_policy;
 use ipnet::IpNet;
@@ -26,6 +30,17 @@ pub struct Site {
     pub crs_bans: Option<CrsBans>,
     #[serde(default)]
     pub geo: geo::Availability,
+    #[serde(default, skip_serializing_if = "paths::Paths::is_default")]
+    pub paths: paths::Paths,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<limits::Size>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_limits: Option<limits::ClientLimits>,
+}
+impl Site {
+    pub fn body_limit(&self, route: &Route) -> limits::Size {
+        route.body_limit.or(self.body_limit).unwrap_or_default()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -74,6 +89,14 @@ pub struct Route {
     pub path: String,
     #[serde(default)]
     pub websocket: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_limit: Option<limits::Size>,
+    /// How long the origin may stay silent, 75 seconds by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_seconds: Option<u32>,
+    /// The ID that stored policies used for this route before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 pub fn deployment() -> io::Result<Deployment> {
@@ -89,6 +112,19 @@ pub fn cache(service: &str) -> redis::RedisResult<redis::Client> {
 // separate server that they cannot use to crowd out bans.
 pub fn limits() -> redis::RedisResult<redis::Client> {
     store("limits", "agent", "limits")
+}
+
+/// Try again about once a second. By default the client waits up to a minute after the
+/// first failures, and the gateway refuses every request until it is connected.
+pub fn reconnecting() -> redis::aio::ConnectionManagerConfig {
+    redis::aio::ConnectionManagerConfig::new()
+        .set_max_delay(500)
+        .set_connection_timeout(Duration::from_secs(1))
+}
+
+/// Read-only statistics of the same server, for the control service.
+pub fn limits_metrics() -> redis::RedisResult<redis::Client> {
+    store("limits", "metrics", "metrics")
 }
 
 fn store(host: &str, user: &str, secret: &str) -> redis::RedisResult<redis::Client> {
@@ -197,9 +233,11 @@ pub struct Policy {
     #[serde(default)]
     rules: Vec<rules::Rule>,
     filters: HashMap<Group, Mode>,
-    quotas: HashMap<String, Budget>,
+    pub quotas: HashMap<String, Budget>,
     #[serde(default)]
     networks: HashMap<Group, Vec<String>>,
+    #[serde(default, skip_serializing_if = "inspection::Inspection::is_default")]
+    pub crs: inspection::Inspection,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -232,6 +270,7 @@ impl Default for Defense {
 
 pub fn validate(mut policy: Policy, site: &Site) -> Result<Value, &'static str> {
     rules::validate(&policy.rules, site)?;
+    policy.crs.validate()?;
     let d = &policy.defense;
     let mut selected = std::collections::HashSet::new();
     if !(1..=100).contains(&d.threshold)

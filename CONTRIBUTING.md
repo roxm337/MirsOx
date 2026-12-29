@@ -42,6 +42,7 @@ Run the fast checks before every commit.
 (cd agent && cargo clippy --locked --all-targets -- -D warnings)
 (cd agent && cargo test --locked)
 uvx ruff check demo
+python3 -m unittest discover -s demo -p 'test_*.py'
 ```
 
 Then rebuild the image and run the integration checks that cover your change. Each one starts its own disposable stack with webhooks and list downloads turned off, and removes it afterwards.
@@ -55,10 +56,17 @@ uv run --frozen python demo/verify.py
 | --- | --- |
 | `verify.py` | Filtering, rules, quotas, CRS, the console API and outages |
 | `verify_proxy.py` | Client addresses behind a proxy, CRS bans and IPv6 |
+| `verify_routes.py` | Origins on other hosts, path matching, body and client limits, route changes |
 | `verify_accounts.py` | Accounts, roles, MFA and sessions |
+| `verify_access.py` | Owner enrollment, metrics credential, account activity, console hostnames and recovery |
 | `verify_buffer.py` | Event buffering while the database is down |
+| `verify_exceptions.py` | CRS exceptions: scope, conflicting hosts, refused input, reloads and end dates |
+| `verify_rules.py` | Refused or damaged CRS rules, and exceptions after each restart |
+| `verify_loader.py` | Faults while exceptions load: no disk space, a stopped loader, a refused reload |
+| `verify_telemetry.py` | Lost events, warnings, Redis monitoring, health checks and private data in logs and backups |
 | `verify_privileges.py` | Database and Redis permissions, signed policies |
 | `verify_recovery.py` | Backup and restore |
+| `verify_ingress.py` | The [acceptance matrix](guides/ingress.md#acceptance-check): every route class, protocol and refusal, reconciled by request |
 
 GitHub runs all of them on every pull request.
 

@@ -38,8 +38,31 @@ fn hash(password: &str) -> Result<String, &'static str> {
         .map_err(|_| "Password hashing failed")
 }
 
+async fn record(
+    tx: &tokio_postgres::Transaction<'_>,
+    operation: &str,
+    name: &str,
+    detail: &str,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "INSERT INTO access_log(operation,account,detail) VALUES($1,$2,$3)",
+        &[&operation, &name, &detail],
+    )
+    .await?;
+    Ok(())
+}
+fn describe(grants: &Value) -> String {
+    let sites = grants.as_object().into_iter().flatten();
+    let list: Vec<_> = sites
+        .map(|(id, role)| format!("{id}:{}", role.as_str().unwrap_or("?")))
+        .collect();
+    list.join(" ")
+}
+
+const ENROLLED: &str = "An account already exists. Use account create instead";
+
 pub async fn cli() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "control account list | remove NAME | create NAME SITE:ROLE ... | access NAME SITE:ROLE ...";
+    let usage = "control account list | enroll NAME | remove NAME | create NAME SITE:ROLE ... | access NAME SITE:ROLE ...";
     let mut args = std::env::args().skip(2);
     let command = args.next().ok_or(usage)?;
     let (mut db, conn) = database("waf_control")?.connect(NoTls).await?;
@@ -58,20 +81,33 @@ pub async fn cli() -> Result<(), Box<dyn std::error::Error>> {
     }
     let name = args.next().filter(|s| valid_name(s)).ok_or(usage)?;
     if command == "remove" && args.len() == 0 {
-        if db
-            .execute("DELETE FROM console_accounts WHERE name=$1", &[&name])
+        let tx = db.transaction().await?;
+        let row = tx
+            .query_opt(
+                "DELETE FROM console_accounts WHERE name=$1 RETURNING grants",
+                &[&name],
+            )
             .await?
-            == 0
-        {
-            return Err("Unknown account".into());
-        }
+            .ok_or("Unknown account")?;
+        record(&tx, "Account removed", &name, &describe(&row.get(0))).await?;
+        tx.commit().await?;
         return Ok(());
     }
-    if !matches!(command.as_str(), "access" | "create") || args.len() == 0 {
+    let enroll = command == "enroll";
+    if !matches!(command.as_str(), "access" | "create" | "enroll") || enroll != (args.len() == 0) {
         return Err(usage.into());
     }
     let config = deployment()?;
     let mut grants = json!({});
+    if enroll {
+        let any = "SELECT 1 FROM console_accounts LIMIT 1";
+        if db.query_opt(any, &[]).await?.is_some() {
+            return Err(ENROLLED.into());
+        }
+        for site in &config.sites {
+            grants[&site.id] = json!("operator");
+        }
+    }
     for arg in args {
         let (id, role) = arg.split_once(':').ok_or(usage)?;
         if !config.sites.iter().any(|s| s.id == id)
@@ -84,18 +120,23 @@ pub async fn cli() -> Result<(), Box<dyn std::error::Error>> {
     }
     if command == "access" {
         let tx = db.transaction().await?;
-        if tx
-            .execute(
-                "UPDATE console_accounts SET grants=$2 WHERE name=$1",
-                &[&name, &grants],
+        let before: Value = tx
+            .query_opt(
+                "SELECT grants FROM console_accounts WHERE name=$1 FOR UPDATE",
+                &[&name],
             )
             .await?
-            == 0
-        {
-            return Err("Unknown account".into());
-        }
+            .ok_or("Unknown account")?
+            .get(0);
+        tx.execute(
+            "UPDATE console_accounts SET grants=$2 WHERE name=$1",
+            &[&name, &grants],
+        )
+        .await?;
         tx.execute("DELETE FROM console_sessions WHERE name=$1", &[&name])
             .await?;
+        let detail = format!("{} (was {})", describe(&grants), describe(&before));
+        record(&tx, "Access changed", &name, &detail).await?;
         tx.commit().await?;
         return Ok(());
     }
@@ -115,11 +156,35 @@ pub async fn cli() -> Result<(), Box<dyn std::error::Error>> {
     }
     let secret = random::<20>()?.to_vec();
     let key = totp(secret.clone())?.get_secret_base32();
-    db.execute(
+    let password = hash(&password)?;
+    let tx = db.transaction().await?;
+    let mut operation = "Account created";
+    if enroll {
+        // Two enrollments, or an enrollment and a create, cannot both see no accounts.
+        tx.batch_execute("LOCK TABLE console_accounts IN SHARE ROW EXCLUSIVE MODE")
+            .await?;
+        let any = "SELECT 1 FROM console_accounts LIMIT 1";
+        if tx.query_opt(any, &[]).await?.is_some() {
+            return Err(ENROLLED.into());
+        }
+        operation = "First owner enrolled";
+    } else if tx
+        .query_opt(
+            "SELECT 1 FROM access_log WHERE account=$1 AND operation='Account removed' LIMIT 1",
+            &[&name],
+        )
+        .await?
+        .is_some()
+    {
+        operation = "Account recreated";
+    }
+    tx.execute(
         "INSERT INTO console_accounts(name,grants,password_hash,secret) VALUES($1,$2,$3,$4)",
-        &[&name, &grants, &hash(&password)?, &secret],
+        &[&name, &grants, &password, &secret],
     )
     .await?;
+    record(&tx, operation, &name, &describe(&grants)).await?;
+    tx.commit().await?;
     println!("Authenticator key (SHA1, 6 digits, 30 seconds): {key}");
     Ok(())
 }
@@ -130,6 +195,29 @@ pub struct Login {
     name: String,
     password: String,
     code: String,
+}
+
+// Known and unknown names run the same statement and get the same answer. Repeats share
+// a row per account, reason and hour. Unknown names are not stored, because people
+// sometimes type a password into the name field.
+async fn refuse(app: &App, name: &str, reason: &str) -> Error {
+    let recorded = async {
+        app.sessions()
+            .await?
+            .execute(
+                "INSERT INTO access_log(operation,account,detail,hour,latest)
+                SELECT 'Sign-in failed',a.name,
+                    CASE WHEN a.name IS NULL THEN 'Unknown account name' ELSE $2 END,
+                    date_trunc('hour',now()),now()
+                FROM (SELECT $1::text AS name) i LEFT JOIN console_accounts a USING(name)
+                ON CONFLICT(hour,detail,coalesce(account,'')) WHERE hour IS NOT NULL
+                DO UPDATE SET attempts=access_log.attempts+1,latest=now()",
+                &[&name, &reason],
+            )
+            .await?;
+        Ok(DENIED)
+    };
+    recorded.await.unwrap_or_else(|error| error)
 }
 
 pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
@@ -145,7 +233,7 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
         .map_err(|_| Error(StatusCode::TOO_MANY_REQUESTS, "Try again shortly"))?;
     // Reserve an attempt before starting expensive work. Release the pool
     // connection while Argon2 runs, even if the client has disconnected.
-    let row = app.db().await?.query_opt(
+    let row = app.sessions().await?.query_opt(
         "UPDATE console_accounts SET
            attempts=CASE WHEN window_start<=now()-interval '1 minute' THEN 1 ELSE attempts+1 END,
            window_start=CASE WHEN window_start<=now()-interval '1 minute' THEN now() ELSE window_start END
@@ -153,11 +241,11 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
          RETURNING password_hash,secret",
         &[&input.name],
     ).await?;
-    let (stored, step) = tokio::task::spawn_blocking(move || {
+    let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let Some(row) = row else {
             let _ = hash(&input.password);
-            return Err(DENIED);
+            return Ok::<_, Error>(Err("Attempt limit reached"));
         };
         let stored: String = row.get(0);
         let parsed = PasswordHash::new(&stored).map_err(|_| STORAGE)?;
@@ -165,23 +253,27 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
             .verify_password(input.password.as_bytes(), &parsed)
             .is_ok();
         let time = now();
-        if !totp(row.get(1))
+        let code = totp(row.get(1))
             .map_err(|_| STORAGE)?
-            .check(&input.code, time)
-            || !valid
-        {
-            return Err(DENIED);
-        }
-        Ok((stored, (time / 30) as i64))
+            .check(&input.code, time);
+        Ok(match (valid, code) {
+            (true, true) => Ok((stored, (time / 30) as i64)),
+            (true, false) => Err("Correct password, wrong code"),
+            _ => Err("Wrong password"),
+        })
     })
     .await
     .map_err(|_| STORAGE)??;
+    let (stored, step) = match checked {
+        Ok(accepted) => accepted,
+        Err(reason) => return Err(refuse(&app, &input.name, reason).await),
+    };
     let token = format!(
         "acct-{:x}",
         Sha256::digest(random::<32>().map_err(|_| STORAGE)?)
     );
     let digest = Sha256::digest(token.as_bytes()).to_vec();
-    let mut db = app.db().await?;
+    let mut db = app.sessions().await?;
     let tx = db.transaction().await?;
     // Only one concurrent submission can consume this authenticator step.
     let updated = tx
@@ -192,7 +284,9 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
         )
         .await?;
     if updated != 1 {
-        return Err(DENIED);
+        tx.rollback().await?;
+        drop(db);
+        return Err(refuse(&app, &input.name, "Correct password, used code").await);
     }
     tx.execute("DELETE FROM console_sessions WHERE expires<=now()", &[])
         .await?;
@@ -201,8 +295,69 @@ pub async fn login(State(app): State<App>, Json(input): Json<Login>) -> Api {
         &[&digest, &input.name],
     )
     .await?;
+    record(&tx, "Signed in", &input.name, "").await?;
     tx.commit().await?;
     Ok(Json(json!({"token":token})))
+}
+
+// Installation-wide tokens. They are not read at all once shared access is off.
+pub struct Shared {
+    admin: String,
+    viewer: String,
+}
+impl Shared {
+    pub fn load() -> io::Result<Self> {
+        let token = |name: &str| -> io::Result<String> {
+            let raw = fs::read_to_string(format!("/run/secrets/{name}_token"))?;
+            let value = raw.trim();
+            if value.len() < 32 || !value.is_ascii() {
+                return Err(io::Error::other("Invalid management token"));
+            }
+            Ok(value.to_owned())
+        };
+        let (admin, viewer) = (token("admin")?, token("viewer")?);
+        if admin == viewer {
+            return Err(io::Error::other("Management tokens must differ"));
+        }
+        Ok(Self { admin, viewer })
+    }
+}
+
+const METRICS_TOKEN: &str = "/run/metrics/token";
+// One token, or two while a scraper moves from the old one to the new one.
+fn metrics_tokens(raw: &str) -> Option<Vec<&str>> {
+    let tokens: Vec<_> = raw.split_whitespace().collect();
+    let valid = tokens.len() <= 2 && tokens.iter().all(|t| t.len() >= 32 && t.is_ascii());
+    valid.then_some(tokens)
+}
+pub fn check_metrics_token(shared: Option<&Shared>) -> io::Result<()> {
+    let raw = match fs::read_to_string(METRICS_TOKEN) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(|e| io::Error::other(format!("Unreadable metrics token: {e}")))?,
+    };
+    let tokens = metrics_tokens(&raw).ok_or_else(|| io::Error::other("Invalid metrics token"))?;
+    if shared.is_some_and(|s| tokens.iter().any(|t| *t == s.admin || *t == s.viewer)) {
+        return Err(io::Error::other("Management tokens must differ"));
+    }
+    Ok(())
+}
+// Read on every scrape, so replacing or deleting the file takes effect at once.
+async fn scraper(supplied: &[u8]) -> bool {
+    let mut raw = tokio::fs::read_to_string(METRICS_TOKEN).await;
+    // On Docker Desktop a file can be missing for a moment while it is being replaced.
+    for _ in 0..5 {
+        if !matches!(&raw, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        raw = tokio::fs::read_to_string(METRICS_TOKEN).await;
+    }
+    metrics_tokens(&raw.unwrap_or_default())
+        .unwrap_or_default()
+        .iter()
+        .fold(false, |found, t| {
+            found | bool::from(supplied.ct_eq(t.as_bytes()))
+        })
 }
 
 #[derive(Clone, Default)]
@@ -214,7 +369,9 @@ pub struct Identity {
 impl Identity {
     pub async fn active(&self, app: &App) -> bool {
         let Some(key) = &self.digest else { return true };
-        let Ok(db) = app.db().await else { return false };
+        let Ok(db) = app.sessions().await else {
+            return false;
+        };
         matches!(
             db.query_opt(
                 "SELECT 1 FROM console_sessions WHERE digest=$1 AND expires>now()",
@@ -224,26 +381,47 @@ impl Identity {
             Ok(Some(_))
         )
     }
-    fn all_sites(&self, app: &App) -> bool {
+    pub fn all_sites(&self, app: &App) -> bool {
         app.0.config.sites.iter().all(|s| self.allowed(&s.id))
     }
     fn allowed(&self, id: &str) -> bool {
         self.name.is_none() || self.grants.get(id).is_some()
     }
+    // Account activity covers the whole installation, so one site's role is not enough.
+    fn sees_activity(&self, app: &App, role: Role) -> bool {
+        let operates = |s: &mirsox_agent::Site| {
+            self.grants.get(&s.id).and_then(Value::as_str) == Some("operator")
+        };
+        if self.name.is_some() {
+            app.0.config.sites.iter().all(operates)
+        } else {
+            role.operator
+        }
+    }
 }
 
 pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity, bool)> {
-    let admin = supplied.ct_eq(app.0.admin.as_bytes());
-    let viewer = supplied.ct_eq(app.0.viewer.as_bytes());
-    if app.0.shared && bool::from(admin | viewer) {
-        return Ok((Identity::default(), bool::from(admin)));
+    let supplied = supplied.strip_prefix(b"Bearer ").ok_or(DENIED)?;
+    if let Some(shared) = &app.0.shared {
+        let admin = supplied.ct_eq(shared.admin.as_bytes());
+        let viewer = supplied.ct_eq(shared.viewer.as_bytes());
+        if bool::from(admin | viewer) {
+            return Ok((Identity::default(), bool::from(admin)));
+        }
     }
-    let token = supplied
-        .strip_prefix(b"Bearer ")
+    // This credential has no site, session or console access.
+    if path == "/metrics" && !supplied.starts_with(b"acct-") && scraper(supplied).await {
+        let user = Identity {
+            name: Some("metrics".into()),
+            ..Default::default()
+        };
+        return Ok((user, false));
+    }
+    let token = Some(supplied)
         .filter(|t| t.len() == 69 && t.starts_with(b"acct-"))
         .ok_or(DENIED)?;
     let digest = Sha256::digest(token).to_vec();
-    let db = app.db().await?;
+    let db = app.sessions().await?;
     let lookup = db
         .prepare_cached(
             "SELECT a.name,a.grants FROM console_sessions s JOIN console_accounts a USING(name)
@@ -265,7 +443,7 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         }
     } else {
         match path {
-            "/v1/sites" | "/v1/session" | "/v1/feeds" => (),
+            "/v1/sites" | "/v1/session" | "/v1/feeds" | "/v1/access" => (),
             "/v1/databases" | "/v1/resources" | "/metrics" if user.all_sites(app) => {}
             _ => return Err(FORBIDDEN),
         }
@@ -278,12 +456,29 @@ pub async fn session(
     Extension(user): Extension<Identity>,
     Extension(role): Extension<Role>,
 ) -> Json<Value> {
+    let activity = user.sees_activity(&app, role);
     if user.name.is_some() {
         return Json(
-            json!({"name":user.name,"grants":user.grants,"all_sites":user.all_sites(&app)}),
+            json!({"name":user.name,"grants":user.grants,"all_sites":user.all_sites(&app),"activity":activity}),
         );
     }
-    Json(json!({"role":if role.operator{"operator"}else{"viewer"}}))
+    Json(json!({"role":if role.operator{"operator"}else{"viewer"},"activity":activity}))
+}
+pub async fn activity(
+    State(app): State<App>,
+    Extension(user): Extension<Identity>,
+    Extension(role): Extension<Role>,
+    Query(f): Query<operations::Filters>,
+) -> Api {
+    if !user.sees_activity(&app, role) {
+        return Err(FORBIDDEN);
+    }
+    app.list(
+        "SELECT row_to_json(a) FROM (SELECT seq,at,operation,account,detail,attempts,latest
+        FROM access_log WHERE seq<$1 ORDER BY seq DESC LIMIT 51) a",
+        &[&f.cursor()?],
+    )
+    .await
 }
 pub async fn sites(State(app): State<App>, Extension(user): Extension<Identity>) -> Json<Value> {
     Json(json!(
@@ -300,10 +495,37 @@ pub async fn logout(
     Extension(user): Extension<Identity>,
 ) -> Api<StatusCode> {
     if let Some(key) = user.digest {
-        app.db()
+        app.sessions()
             .await?
-            .execute("DELETE FROM console_sessions WHERE digest=$1", &[&key])
+            .execute(
+                "WITH ended AS (DELETE FROM console_sessions WHERE digest=$1 RETURNING name)
+                INSERT INTO access_log(operation,account) SELECT 'Signed out',name FROM ended",
+                &[&key],
+            )
             .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn metrics_file_holds_at_most_two_long_tokens() {
+        let (old, new) = ("a".repeat(32), "b".repeat(64));
+        assert_eq!(metrics_tokens(&format!("{old}\n")).unwrap(), [&old]);
+        assert_eq!(
+            metrics_tokens(&format!("{old}\n{new}\n")).unwrap(),
+            [&old, &new]
+        );
+        assert!(metrics_tokens("").unwrap().is_empty());
+        for bad in [
+            "short".to_owned(),
+            format!("{old} short"),
+            format!("{old} {new} {old}"),
+            "é".repeat(32),
+        ] {
+            assert!(metrics_tokens(&bad).is_none(), "{bad}");
+        }
+    }
 }

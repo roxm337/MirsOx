@@ -13,7 +13,7 @@ Each site supports up to 64 ordered rules. All conditions on a rule must match. 
 | Condition | Behavior |
 | --- | --- |
 | Route and method | Exact configured route ID and original HTTP method |
-| Path prefix | Case-sensitive, decoded once, matching the path and its children on a segment boundary. For example, `/admin` matches `/admin/logs` and excludes `/administrator`. The agent receives the escaped path without the query over its private socket. |
+| Path prefix | Decoded once, matching the path and its children on a segment boundary. For example, `/admin` matches `/admin/logs` and excludes `/administrator`. A path can name a file, such as `/xmlrpc.php`. Letter case counts, and `/index.php/admin` is a different path, unless the site [says otherwise](sites.md#origins-that-serve-one-page-under-several-paths). Check that first if a block rule protects something. The agent receives the escaped path without the query over its private socket. |
 | Client IP | IPv4 or IPv6 CIDR checked against the resolved client address. The console converts a single address to a host prefix. |
 | User-Agent | Case-sensitive substring, up to 128 printable ASCII characters. This header alone cannot authorize an exception. |
 | Content-Type | An explicit media type such as `application/json`, ignoring case and parameters. |
@@ -61,11 +61,50 @@ The five-minute `__Host-waf_clearance` cookie is Secure, HttpOnly and SameSite=L
 
 **Under Attack** sets the score to 100, requires verification and halves selected route quotas, rounding up. This overrides Off and Observe. Choose 15 minutes, one hour or four hours in the console. The timer starts at review. The API accepts an absolute Unix expiry in seconds up to 24 hours ahead. The agent returns to the configured mode automatically at expiry. Publish with the timer set to Off to end it early.
 
+## Correct a false block
+
+CRS sometimes reads ordinary text as an attack. Rule 942100, for example, takes some short Arabic comments for SQL injection. Add an exception to stop **one rule** from checking **one field** below **one path** of a site. Everything else stays on: other rules still check that field, and the same rule still checks every other field, path and site.
+
+> [!WARNING]
+> An exception reduces protection. An attack that only this rule recognizes passes in that field. Fix the smallest case that you can confirm, and remove the exception when you no longer need it.
+
+1. In **Traffic explorer**, open the blocked request. Under the CRS evidence, note the matched rule and not the blocking rule 949110, which only adds up the score.
+2. Check that the text is harmless, and find the field in your application that sends it. MirsOx does not store field names or values.
+3. Go to **Security policies → CRS exceptions → Add exception**, review the change and publish it.
+4. Wait for **Revision applied**. The gateway loads the change within about 20 seconds, and nginx itself confirms it.
+
+| Field | Meaning |
+| --- | --- |
+| CRS rule | A detection rule from 911000 to 944999. Scoring and setup rules cannot have an exception. A rule that checks only headers, cookies or the path has no field, so an exception for it does nothing. |
+| Path and below | `/api/comment` also covers `/api/comment/7`, but not `/api/comments`. Letter case matters, even with [`ignore_case`](sites.md#origins-that-serve-one-page-under-several-paths), and an alias needs its own exception. |
+| Field | `comment` or `comment[body]` for a form or query, `json.text` for JSON, `json.items[].note` for the items of a JSON list. Letter case does not matter. A query parameter with the same name, such as `?json.text=`, is covered too. |
+| Ends | At most 90 days ahead. ModSecurity checks the date on every request, so an exception ends on time even if the console is off. Publish a later date to renew it. |
+| Owner and reason | Shown to everyone who can open the site, and written to the audit log |
+
+Each site can have 20 exceptions. An exception for a JSON list covers its first 50 items. Later items are still checked, and an exception can cover one list level.
+
+**If a change cannot be loaded,** the former exceptions keep working, including one that you just removed. The console shows a notice and sends a [warning](operations.md#warnings). MirsOx keeps trying, and the gateway or agent log has the reason. Without any usable exceptions, CRS blocks as usual. After a CRS upgrade, the console also names exceptions whose rule no longer exists.
+
+**Loading a change** starts new nginx workers. Open requests and WebSockets continue on the old ones, which stay in memory until those connections close. The gateway therefore loads at most one change every 10 seconds.
+
+In the API, exceptions are the `crs` part of a policy. `until` is a Unix time in seconds.
+
+```json
+"crs": {
+  "exceptions": [
+    { "rule": 942100, "path": "/api/comment", "field": "json.text",
+      "until": 1801128470, "owner": "sam", "reason": "Arabic comments, case 41" }
+  ]
+}
+```
+
 ## CRS evidence and automatic bans
 
 In **Traffic explorer**, search for a six-digit rule ID or select **WAF inspection** and open a request. Confirmed inbound CRS blocks show the blocking rule, inbound anomaly score and up to 32 distinct matched rules with categories and severities. A generic inspection response without a matching block record has no strike. Historical events are not backfilled.
 
-The collector matches the site hostname and gateway request ID. It requires an inbound threshold denial (949110 or 949111) and a local inspection 403. It retains at most 4,096 pending requests for up to 30 seconds. Connector format changes, truncated messages and packet loss can leave evidence incomplete. Verify attribution with the integration suite after gateway upgrades.
+The collector matches the site hostname and gateway request ID. It requires an inbound threshold denial (949110 or 949111) and a local inspection 403. It retains at most 4,096 pending requests for up to ten minutes, because a slow client delays the record of its request. When more are waiting, the site with the most pending requests loses its oldest one, so a flood on one site leaves the evidence of others intact. Connector format changes, truncated messages and packet loss can leave evidence incomplete. **System health** counts blocks stored without a rule. Verify attribution with the integration suite after gateway upgrades.
+
+CRS also checks responses for leaked data, such as directory listings or database errors, in text, HTML and XML pages. When it stops one (959100 or 959101), the event is **Blocked** with the reason **Response inspection**, the outbound score and the rules that matched. The event shows status 403, which is what CRS decided. The application had already answered, so the visitor can see another status and receive part of the page, or all of it over HTTP/2. These events do not count as strikes, because the page can be at fault and not the visitor.
 
 Each confirmed request counts once per site and client in a rolling 15-minute window. The event detail shows that count at the time of the request. Bot, reputation, manual ban, rate limit and upstream responses do not add strikes. Automatic bans are **off by default**. Before opting in, verify client attribution and review observed blocks for false positives and shared client addresses.
 
@@ -75,6 +114,6 @@ To enable a site, add this example field inside its `[[sites]]` entry before nes
 crs_bans = { threshold = 5, seconds = 60, max_seconds = 900 }
 ```
 
-The first five strikes in this example trigger a 60-second ban of the IPv4 address or IPv6 /64. Strikes from all addresses in one /64 count together. For each additional five strikes in the window, the duration of a new ban doubles up to 900 seconds. The threshold accepts 2–10,000 and durations accept 1–86,400 seconds with the maximum at least as long as the initial duration. Active bans keep their existing expiry. Check **System health** for the site setting, **IP bans** to review or lift bans and **Audit log** for requested and completed actions.
+The first five strikes in this example trigger a 60-second ban of the IPv4 address or IPv6 /64. Strikes from all addresses in one /64 count together. For each additional five strikes in the window, the duration of a new ban doubles up to 900 seconds. The threshold accepts 2–10,000 and durations accept 1–86,400 seconds with the maximum at least as long as the initial duration. Active bans keep their existing expiry. Check **System health** for the site setting, **IP bans** to review or lift bans and **Audit log** for requested and completed actions. Further attacks during a ban appear in Traffic explorer and add nothing to the audit log.
 
 The control service checks new confirmed blocks every two seconds when any site opts in. It skips historical events at startup and ignores triggers older than 30 seconds. After restart, new blocks can still count earlier strikes inside the 15-minute window. Removing the field stops new automatic bans after redeployment. Existing bans expire normally and lifting one leaves the strike history intact.

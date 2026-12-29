@@ -111,10 +111,11 @@ async fn generate(app: &App, sites: &[String]) -> Api<bool> {
     // Scheduled reports may outlast the limit for interactive reads.
     tx.batch_execute("SET LOCAL statement_timeout='60s'")
         .await?;
-    let report: Value = tx
+    let mut report: Value = tx
         .query_one(include_str!("report.sql"), &[&site, &seconds])
         .await?
         .get(0);
+    report["gaps"] = resources::gaps(site, seconds).await;
     let status = match (send, app.0.report_hook.is_some()) {
         (false, _) => "local",
         (true, false) => "unconfigured",

@@ -248,6 +248,9 @@ redis.call('ZADD',KEYS[2],t+tonumber(ARGV[2]),ARGV[3])
 return 1
 "#;
 
+// Redis answers this to PTTL for a key that does not exist.
+const MISSING: i64 = -2;
+
 async fn process_blocks(
     app: &App,
     sites: &[String],
@@ -289,10 +292,17 @@ async fn process_blocks(
             *cursor = Some(row.get(0));
             continue;
         };
+        // A ban in force needs no new decision. Recording one for every further block would
+        // let a banned client fill the audit log.
+        let key = format!("waf:v1:{site}:ban:{address}");
+        if app.0.cache.clone().pttl::<_, i64>(&key).await? != MISSING {
+            *cursor = Some(row.get(0));
+            continue;
+        }
         let note = format!("CRS · {hits} confirmed blocks in 15 min · {ttl}s · {request}");
         audit(&db, site, "Automatic ban requested", &label, &note).await?;
         let applied: i32 = script
-            .key(format!("waf:v1:{site}:ban:{address}"))
+            .key(&key)
             .key(format!("waf:v1:{site}:active"))
             .arg(&note)
             .arg(ttl)

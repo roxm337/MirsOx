@@ -15,14 +15,16 @@
 
 ![The MirsOx console showing requests, blocks and rate limits for the demo shop](.github/assets/overview.png)
 
-Put MirsOx in front of one or more web applications. It inspects every request, applies separate rules to each site and shows you why something was blocked. Your applications need no code changes.
+Put MirsOx in front of one or more web applications. Each request is inspected and then checked against the policy of its site. You can investigate every block in the console. The [route inventory](guides/ingress.md) shows which paths can reach an application. Your applications need no code changes.
 
 ## Features
 
 - **Attack inspection:** ModSecurity and the OWASP Core Rule Set check requests for common attacks.
 - **Rules for each site:** match on path, method, IP range, country, network, user agent or media type.
 - **Bot and abuse control:** 29 crawler, proxy and reputation lists, rate limits, browser checks and timed bans.
+- **Your existing servers:** protect applications in containers or on other hosts, with checked origin certificates.
 - **Observe first:** see what a filter or rule would match before it blocks anyone.
+- **Narrow exceptions:** correct a false block for one rule, field and path, until a date you choose.
 - **Clear investigations:** follow a request from the live view to the rule and evidence behind the decision.
 - **Safe changes:** policies are versioned and signed. Altered or outdated ones are rejected.
 - **Team access:** named accounts with an authenticator, a role for each site and an audit log.
@@ -73,9 +75,9 @@ flowchart LR
     control -->|signed policies| agent
 ```
 
-1. The **gateway** handles TLS, inspects the request and asks the agent for a decision.
+1. The **gateway** handles TLS and can reject traffic locally. Application routes are configured for CRS inspection and an agent decision. WebSocket coverage ends at the handshake.
 2. The **policy agent** checks rules, IP lists, bans and rate limits. If it cannot decide, the gateway answers 503 and does not let the request through.
-3. The **collector** stores a redacted event. If the database is down, it keeps events on disk and adds them later.
+3. The **collector** stores a redacted event. If the database is down, it keeps events on disk and adds them later. It also reports requests that were never recorded.
 4. The **console** publishes signed policies, which the agent loads without a restart.
 
 MirsOx never sends a visitor's IP address to a list provider. Request bodies, queries, cookies and authorization headers are never stored.
@@ -88,8 +90,8 @@ MirsOx never sends a visitor's IP address to a list provider. Request bodies, qu
 | [Write security policies](guides/policies.md) | Set up rules, exceptions, browser checks and automatic bans |
 | [IP intelligence](guides/ip-intelligence.md) | See the list sources and how they are checked |
 | [Use the console](guides/console.md) | Investigate traffic, handle incidents and schedule reports |
-| [Accounts and access](guides/accounts.md) | Create users and turn off shared tokens |
-| [Run and monitor](guides/operations.md) | Upgrade, watch metrics, and back up or restore |
+| [Accounts and access](guides/accounts.md) | Enroll the first owner, add users, turn off shared tokens and reach the console privately |
+| [Run and monitor](guides/operations.md) | Upgrade, see what each failure does, watch warnings and metrics, and back up or restore |
 | [Management API](guides/api.md) | Automate the console's features |
 | [How MirsOx works](guides/how-it-works.md) | Understand each service, signed policies and event storage |
 
@@ -98,10 +100,11 @@ MirsOx never sends a visitor's IP address to a list provider. Request bodies, qu
 > [!IMPORTANT]
 > MirsOx is in early development and has not had an independent security audit. The included setup is a local demo.
 
-- **Access:** [create named accounts](guides/accounts.md), then disable the shared tokens. They open every site without a second factor.
+- **Access:** [enroll the first owner](guides/accounts.md#enroll-the-first-owner), give each person a named account, then [turn off the shared tokens](guides/accounts.md#turn-off-shared-tokens). They open every site without a second factor.
 - **Network:** keep your applications and the console private. Check that MirsOx [sees real client addresses](guides/sites.md#client-ip-behind-a-proxy).
 - **Recovery:** protect the signing keys and secrets, and [practise a restore](guides/operations.md#backup-and-disaster-recovery).
-- **Data:** review list licenses, how long events are kept, and who can read gateway logs.
+- **Data:** review list licenses, how long events are kept, and who can read the telemetry volume. Container logs hold no visitor addresses or URLs.
+- **Languages:** the rule set blocks some short, ordinary Arabic text as SQL injection. Test real comments and forms from your site first, and [correct false blocks](guides/policies.md#correct-a-false-block).
 - **Your application:** keep its own sign-in, permission and account limits. MirsOx checks how a WebSocket opens, not the messages that follow, and does not yet use failed sign-ins from your application.
 
 ## Contributing
