@@ -28,6 +28,7 @@ def former(server, folder):
     assert "mirsox-agent:dev" in text
     file.write_text(text.replace("mirsox-agent:dev", f"mirsox-agent:{TAG}"))
     server.run("docker", "compose", "build", "-q", "agent")
+    server.enroll = ("create", "alice", "shop:operator", "community:operator")
     print(f"Built MirsOx {TAG} from {COMMIT[:7]}", flush=True)
 
 
