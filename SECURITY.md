@@ -42,6 +42,9 @@ These are documented limits, not vulnerabilities:
 - shared operator and viewer tokens work across all sites until you disable them
 - the demo uses short-lived self-signed certificates and serves the console over HTTP on loopback
 - MirsOx inspects the WebSocket handshake, not the messages that follow
+- CRS does not inspect the contents of uploaded files
+- CRS rule 942100 refuses some short, ordinary Arabic text
+- account activity does not record source addresses or the use of shared tokens
 - anyone who controls the Docker host controls MirsOx
 
 A web application firewall reduces risk. It does not replace fixing the application behind it. MirsOx has not had an independent security audit.

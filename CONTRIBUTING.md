@@ -60,6 +60,7 @@ uv run --frozen python demo/verify.py
 | `verify_accounts.py` | Accounts, roles, MFA and sessions |
 | `verify_access.py` | Owner enrollment, metrics credential, account activity, console hostnames and recovery |
 | `verify_buffer.py` | Event buffering while the database is down |
+| `verify_telemetry.py` | Lost events, warnings, Redis monitoring, health checks and private data in logs and backups |
 | `verify_privileges.py` | Database and Redis permissions, signed policies |
 | `verify_recovery.py` | Backup and restore |
 | `verify_ingress.py` | The [acceptance matrix](guides/ingress.md#acceptance-check): every route class, protocol and refusal, reconciled by request |
