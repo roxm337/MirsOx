@@ -1,0 +1,50 @@
+# Sites for demo/verify_ingress.py. The quotas leave room for the whole matrix.
+[origins.catalog]
+service = "catalog"
+port = 8000
+tls = false
+
+[origins.forum]
+service = "forum"
+port = 8000
+tls = false
+
+[[sites]]
+id = "shop"
+host = "shop.test"
+origin = "catalog"
+routes = [
+  { id = "login", path = "/login" },
+  { id = "pages", path = "/" },
+]
+[sites.initial.filters]
+bots = "block"
+[sites.initial.quotas]
+login = { requests = 3, seconds = 3600 }
+pages = { requests = 2000, seconds = 60 }
+
+[[sites]]
+id = "community"
+host = "community.test"
+origin = "forum"
+routes = [
+  { id = "chat", path = "/chat", websocket = true },
+  { id = "pages", path = "/" },
+]
+[sites.initial.filters]
+bots = "observe"
+[sites.initial.quotas]
+chat = { requests = 100, seconds = 60 }
+pages = { requests = 2000, seconds = 60 }
+
+# No root route, so other paths get a local 404.
+[[sites]]
+id = "docs"
+host = "docs.test"
+origin = "catalog"
+path_parameters = true
+routes = [{ id = "manual", path = "/manual/" }]
+[sites.initial.filters]
+bots = "block"
+[sites.initial.quotas]
+manual = { requests = 2000, seconds = 60 }

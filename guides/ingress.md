@@ -24,16 +24,30 @@ The gateway checks site identity and path constraints before forwarding. The lon
 
 | Class | Responsible component and intended behavior | Application origin |
 | --- | --- | --- |
-| Default listener | Gateway rejects unknown TLS names or returns 421 | Never |
+| Default listener | Gateway rejects unknown TLS names. A known TLS name with an unknown Host header gets 421. | Never |
 | Site guard | Gateway rejects mismatched identities or invalid paths with 421 or 400 | Never on rejection |
 | Exact and prefix | Gateway applies connection and burst limits, CRS and an agent decision to the segment and its descendants | Selected site only on allow |
 | Fallback | Explicit root route uses the same application controls | Selected site only on allow |
 | WebSocket option | Gateway enables upgrade on a configured application route. Checks cover the HTTP handshake. Frame contents are out of scope. | Upgraded connection on acceptance |
 | Local reject | Gateway returns 404 for an unmatched path without a root route | Never |
 | Internal check | Gateway issues an internal subrequest to the policy agent with selected metadata and no request body | Never |
-| Verification | Gateway restricts the browser endpoint to POST with a burst limit and 1 KiB limit. Agent validates the ticket. | Never |
+| Verification | Gateway restricts the browser endpoint to POST with a burst limit, 1 KiB limit and CRS. Agent validates the ticket. | Never |
 | Error handlers | Gateway handles refusal, challenge, quota or unavailability locally | Never from the handler |
 | Private health | Loopback readiness checks the agent generation. Other paths return 404. | Never |
+
+## Protocol support
+
+| Traffic | Behavior in this build |
+| --- | --- |
+| HTTP/1.1 and HTTP/2 over TLS | Supported with the same checks |
+| HTTP/3 | Not offered |
+| WebSocket | The HTTP handshake is checked. Frames are not inspected. |
+| Request bodies up to 1 MiB | Fields are inspected. The contents of uploaded files are not. Larger bodies get 413. |
+| Forms or JSON with 1,000 or more values, or JSON nested deeper than 32 levels | Refused with 400 |
+| Compressed request bodies (`Content-Encoding`) | Refused with 403, or 400 if CRS cannot parse the content |
+| gRPC, other content types outside the CRS list, and bodies without a content type | Refused with 403 |
+
+**Known false block:** CRS rule 942100 reads some short, ordinary Arabic text as SQL injection. For example, the comment "مرحبا هذا المنتج رائع" gets 403 in a JSON field, a form field or a query. This build has no setting to exempt one site from a CRS rule.
 
 ## Review before deployment
 
@@ -62,41 +76,99 @@ After startup, use Bash and jq to compare the candidate with the gateway's mount
 )
 ```
 
-Matching files establish consistency on disk. Review the effective nginx configuration and collect independent per-request evidence before claiming runtime coverage. Avoid sharing raw configuration dumps in CI logs or public issues.
+Then compare the candidate with the configuration that nginx reads, including the files in `gateway/`.
+
+```bash
+docker compose exec -T gateway nginx -T 2>/dev/null | python3 demo/ingress_config.py .runtime/candidate.json
+```
+
+The command checks every listener, server name and location. It also checks that each application location really uses inspection, the agent decision, both limits and the approved origin, and that nothing else can answer a request or change the rules. It prints only the generation, a digest and the names of any problems, and exits with 1 if it finds one. It does not compare the numbers in the limits. A `missing_control` problem means a declared check is absent. An `undeclared` problem means nginx has something that the inventory does not list.
+
+`nginx -T` reads the files on disk. If they changed after the gateway started, recreate the gateway first. The CRS rule files are not part of this output, so collect per-request evidence as well. Avoid sharing raw configuration dumps in CI logs or public issues.
 
 ## Review scope
 
-CI compares the [two-site demo](../demo/routes.json) and the [restricted fixture](../demo/fixtures/restricted.json) with output from the compiler. Review changes to each binding, location, check and digest before updating these fixtures. Commit only synthetic examples. A fixture comparison cannot detect an unchanged declaration paired with a changed external include.
+CI compares the [two-site demo](../demo/routes.json), the [restricted fixture](../demo/fixtures/restricted.json) and the [acceptance fixture](../demo/fixtures/acceptance.json) with output from the compiler. Review changes to each binding, location, check and digest before updating these fixtures. Commit only synthetic examples. Unit tests compare the declared checks with the files in `gateway/`. The acceptance check then compares the acceptance fixture with the running gateway.
 
-Independent review should cover both fixtures, trusted-proxy identity, early rejection, CRS header and body inspection, agent failures, origin isolation and the WebSocket boundary. Record the reviewer, build, effective configuration and redacted decision and origin evidence privately. Independent sign-off is pending. Follow the [security policy](../SECURITY.md) for discrepancies.
+Independent review should cover all fixtures, trusted-proxy identity, early rejection, CRS header and body inspection, agent failures, origin isolation and the WebSocket boundary. Record the reviewer, build, effective configuration and redacted decision and origin evidence privately. Independent sign-off is pending. Follow the [security policy](../SECURITY.md) for discrepancies.
+
+## Acceptance check
+
+CI sends a fixed set of requests through a disposable stack and explains every one of them. Run the same check after building the image.
+
+```sh
+docker compose build
+uv run --frozen python demo/verify_ingress.py
+```
+
+It takes about a minute, needs `curl` with HTTP/2, and removes its stack afterwards. The check fails if anything is missing, unexpected or unknown.
+
+| Part | File |
+| --- | --- |
+| Three sites, including one without a root route | [acceptance.toml](../demo/fixtures/acceptance.toml) |
+| Every request, and which component must answer it | [cases.toml](../demo/fixtures/cases.toml) |
+| Comparison with the nginx configuration | [ingress_config.py](../demo/ingress_config.py) |
+| Reconciliation of the records | [ingress_report.py](../demo/ingress_report.py) |
+
+The cases cover JSON, forms, empty bodies, Arabic, French, Chinese and Russian text, uploads at and just over 1 MiB, static files, redirects, framework paths, a slow response, connection reuse, HTTP/2 and WebSocket. They also cover each kind of refusal: bots, injection, quota, ban, burst and connection limits, wrong names or paths, a local 404 and an agent that is down.
+
+The report goes to `.runtime/ingress-report.json`, or to the path in `WAF_INGRESS_REPORT`. CI keeps it as the `ingress-report` artifact for 30 days. It contains the generation that ran, the image digests, a count for each class in the inventory, the result of each case and one record per request ID. It has no addresses, requested paths, headers or request content.
+
+**To add a request,** add a case to `cases.toml` with the expected status and component. A case with `false_block = true` records a known problem. The check passes while the outcome stays the same, prints `KNOWN FALSE BLOCK` each time, and fails when the outcome or the matching rules change. If you change `acceptance.toml`, create its inventory again:
+
+```sh
+cargo run --locked --manifest-path agent/Cargo.toml --bin bootstrap -- inventory demo/fixtures/acceptance.toml > demo/fixtures/acceptance.json
+```
+
+These are finite tests of a synthetic setup. They do not prove that every request to your sites is protected.
 
 ## Private demo receipts
 
-Use the evidence overlay only with disposable sites and synthetic traffic. It enables additional logging and changes the rules loaded by ModSecurity. Keep audit logging off. The normal stack has no marker rules and receipt output is off by default.
+You can also reconcile your own requests to the two demo sites. Use the evidence overlay only with disposable sites and synthetic traffic. It enables additional logging and changes the rules loaded by ModSecurity. Keep audit logging off. The normal stack has no marker rules and receipt output is off by default.
 
 Run from a fresh demo checkout with the demo certificates initialized and the project image built. Choose free loopback ports. Use the same shell for the full session.
 
 ```bash
+umask 077
 export COMPOSE_PROJECT_NAME="mirsox-receipts-$$"
 export COMPOSE_FILE=compose.yaml:demo/compose.evidence.yaml
 export WAF_FEEDS=0 WAF_DBIP_UPDATES=0 WAF_TLS_PORT=0 WAF_ADMIN_PORT=0
 docker compose up --no-build --wait
 docker compose port gateway 8443
+docker compose exec -T gateway nginx -T 2>/dev/null \
+  | python3 demo/ingress_config.py demo/routes.json > .runtime/config.json
+docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Config.Image}} {{.Image}}' \
+  $(docker compose ps -aq) > .runtime/images.txt
 ```
 
-Confirm the mounted inventory matches the demo fixture. Exercise the demo through its assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker observes only the synthetic JSON field `{"input":"ordinary text"}` with content type `application/json`. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
+Send requests through the assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker appears when the rule engine received a request body. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
 
 After requests finish and WebSockets close, capture a snapshot before stopping the disposable stack.
 
 ```bash
-umask 077
-set -o pipefail
 docker compose logs --no-color --no-log-prefix gateway collector catalog forum \
-  | python3 demo/ingress_report.py > .runtime/ingress-report.json
+  | python3 demo/ingress_report.py --config .runtime/config.json --images .runtime/images.txt \
+  > .runtime/ingress-report.json
 jq 'del(.records)' .runtime/ingress-report.json
 docker compose down --volumes
 ```
 
-The report joins gateway decisions, private telemetry, marker IDs and independent origin arrivals by request ID. The agent status is observed by nginx. A forwarded application request should have a header marker, an agent 204 and a receipt from the configured service. An application 404 can still have an origin receipt. A local refusal should have none. The verification marker does not establish the ticket outcome.
+The report joins gateway decisions, private telemetry, marker IDs and independent origin arrivals by request ID. The agent status is observed by nginx. An application 404 can still have an origin receipt. A local refusal should have none. The verification marker does not establish the ticket outcome.
 
-Check request counts against the traffic you sent. Review missing records, duplicate IDs, unexpected origins, unseen route IDs and the expected body marker count. Lost telemetry, rotated logs and in-flight requests can produce incomplete evidence. A request missing from every source is invisible. The report limits snapshots to 10,000 IDs and uses the checked-in demo inventory as its reference. It cannot distinguish exact and prefix locations sharing a route ID. An empty issue list alone cannot establish release coverage. CI validates the overlay configuration. Live reconciliation remains an operator step.
+The command exits with 1 and prints the reasons unless all of these are true:
+
+- There is at least one request, and each application route delivered at least one. A refused request does not count.
+- Each request has matching gateway and telemetry records.
+- Each delivery has a header marker, an agent 204 and a receipt from the configured service. If the origin received a body, it also has a body marker.
+- The generation and the images are known, and the generation matches the inventory.
+
+| Label | Meaning |
+| --- | --- |
+| `origin_without_gateway` | The origin received a request that the gateway has no record of. Check for direct access to the origin. |
+| `missing_edge`, `missing_gateway`, `missing_gateway_and_edge` | A record was lost, or the request was still running |
+| `missing_header_marker`, `missing_body_marker` | The rule engine did not see that part of a delivered request |
+| `unconfirmed_forward` | The origin received a request without an agent approval |
+| `missing_origin`, `unexpected_origin` | The gateway forwarded a request, but the right origin did not report it |
+| `gateway_disagreement`, `unknown_binding`, `duplicate_record`, `unexpected_verification_records` | The records contradict each other or the inventory |
+
+Lost telemetry, rotated logs and in-flight requests also cause these labels. Without `--cases`, a request missing from every source is invisible, so compare the request count with what you sent. The report accepts up to 10,000 IDs.

@@ -1,0 +1,688 @@
+# Requests that demo/verify_ingress.py sends, and what must happen to each one.
+#
+# Defaults: a GET of "/" on shop that the origin answers once with 200.
+# by        the component that must give the final answer:
+#           origin, crs, agent, limits, gateway, unavailable or verification
+# rules     CRS rules that must match
+# text, as  one case for each place a visitor can put the text
+# logged    false where the gateway writes no request record
+# body_marker  false where a parsing error ends the request before the marker rule
+# site = "gateway" is for requests that never reach a site
+# Every other field describes the request. All text and content is synthetic.
+
+# Ordinary requests
+
+[[case]]
+id = "page"
+class = "page"
+site = ["shop", "community"]
+
+[[case]]
+id = "login-exact"
+class = "page"
+path = "/login"
+count = 2
+
+[[case]]
+id = "login-prefix"
+class = "page"
+path = "/login/help"
+
+[[case]]
+id = "manual-exact"
+class = "page"
+site = "docs"
+path = "/manual"
+
+[[case]]
+id = "manual-prefix"
+class = "page"
+site = "docs"
+path = "/manual/install"
+
+[[case]]
+id = "manual-parameters"
+class = "page"
+site = "docs"
+path = "/manual/install;version=2"
+
+[[case]]
+id = "chat-prefix-page"
+class = "page"
+site = "community"
+path = "/chat/archive"
+status = 404
+
+[[case]]
+id = "head"
+class = "page"
+method = "HEAD"
+
+[[case]]
+id = "origin-method"
+class = "page"
+method = "DELETE"
+path = "/api/items/4"
+status = 405
+
+[[case]]
+id = "static-asset"
+class = "static"
+path = "/assets/app.min.js?v=20260101"
+
+[[case]]
+id = "redirect"
+class = "redirect"
+path = "/old-page"
+status = 302
+returns = { Location = "/new-page" }
+
+[[case]]
+id = "wordpress-login"
+class = "framework"
+path = "/wp-login.php?redirect_to=https%3A%2F%2Fshop.test%2Fwp-admin%2F"
+
+[[case]]
+id = "wordpress-ajax"
+class = "framework"
+path = "/wp-admin/admin-ajax.php?action=heartbeat"
+
+[[case]]
+id = "nextjs-chunk"
+class = "framework"
+path = "/_next/static/chunks/app/page-4f2c.js"
+
+[[case]]
+id = "versioned-api"
+class = "framework"
+path = "/api/v1.2/items?page=2&sort=-price"
+
+[[case]]
+id = "well-known"
+class = "framework"
+path = "/.well-known/security.txt"
+
+[[case]]
+id = "path-utf8"
+class = "framework"
+path = "/produits/caf%C3%A9"
+
+# Bodies
+
+[[case]]
+id = "json"
+class = "json"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+body = '{"items":[{"sku":"A-1","qty":2,"note":"gift & card"}],"total":19.9}'
+
+[[case]]
+id = "json-patch"
+class = "json"
+method = "PATCH"
+path = "/api/items/4"
+type = "application/json"
+body = '{"qty":3}'
+status = 405
+
+[[case]]
+id = "json-chunked"
+class = "json"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+body = '{"input":"ordinary text"}'
+chunked = true
+
+[[case]]
+id = "form"
+class = "form"
+method = "POST"
+path = "/contact"
+type = "application/x-www-form-urlencoded"
+body = "name=O%27Brien&message=I+can%27t+select+a+size+from+the+table"
+
+[[case]]
+id = "empty-post"
+class = "empty"
+method = "POST"
+path = "/api/logout"
+
+[[case]]
+id = "empty-post-json"
+class = "empty"
+method = "POST"
+path = "/api/logout"
+type = "application/json"
+
+[[case]]
+id = "upload-small"
+class = "upload"
+method = "POST"
+path = "/media"
+upload = 100000
+
+[[case]]
+id = "upload-at-limit"
+class = "upload"
+method = "POST"
+path = "/media"
+upload = 1048576
+
+[[case]]
+id = "upload-over-limit"
+class = "upload"
+method = "POST"
+path = "/media"
+upload = 1048577
+status = 413
+by = "gateway"
+
+# File contents are not inspected. The guide says so, and this shows it.
+[[case]]
+id = "upload-file-content"
+class = "upload"
+method = "POST"
+path = "/media"
+type = "multipart/form-data; boundary=x"
+body = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\n<script>alert(1)</script>\r\n--x--\r\n"
+
+# Languages
+
+[[case]]
+id = "arabic"
+class = "multilingual"
+path = "/comments"
+text = "أريد إرجاع الطلب لأن المقاس غير مناسب، هل يمكنكم مساعدتي؟"
+as = ["json", "form", "query"]
+
+[[case]]
+id = "french"
+class = "multilingual"
+path = "/comments"
+text = "L'article n'est pas arrivé ; où est-il ?"
+as = ["json", "form", "query"]
+
+[[case]]
+id = "chinese"
+class = "multilingual"
+path = "/comments"
+text = "这个产品很好，谢谢"
+as = ["json", "form", "query"]
+
+[[case]]
+id = "russian"
+class = "multilingual"
+path = "/comments"
+text = "Отличный товар, спасибо"
+as = ["json", "form", "query"]
+
+# Known problem. The gate passes while this stays the same and reports it each time.
+# If a change fixes it, remove the last five lines.
+[[case]]
+id = "arabic-short"
+class = "multilingual"
+path = "/comments"
+text = "مرحبا هذا المنتج رائع"
+as = ["json", "form", "query"]
+status = 403
+by = "crs"
+rules = [942100]
+false_block = true
+note = "CRS reads a short, ordinary Arabic comment as SQL injection."
+
+# Connections and protocols
+
+[[case]]
+id = "slow-response"
+class = "long-lived"
+path = "/slow?seconds=6"
+kind = "slow"
+
+[[case]]
+id = "websocket-short"
+class = "websocket"
+site = "community"
+path = "/chat"
+kind = "websocket"
+status = 101
+
+[[case]]
+id = "websocket-session"
+class = "websocket"
+site = "community"
+path = "/chat/room"
+kind = "websocket-session"
+status = 101
+
+[[case]]
+id = "websocket-refused"
+class = "websocket"
+site = "community"
+path = "/chat/room?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
+kind = "websocket"
+status = 403
+by = "crs"
+rules = [941100]
+
+[[case]]
+id = "reuse-first"
+class = "reuse"
+connection = "shared"
+count = 5
+
+[[case]]
+id = "reuse-refused"
+class = "reuse"
+connection = "shared"
+path = "/?id=1%27%20OR%20%271%27=%271%27--%20"
+status = 403
+by = "crs"
+rules = [942100]
+
+[[case]]
+id = "reuse-body"
+class = "reuse"
+connection = "shared"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+body = '{"qty":1}'
+count = 5
+
+[[case]]
+id = "http2-page"
+class = "http2"
+http2 = true
+count = 5
+
+[[case]]
+id = "http2-json"
+class = "http2"
+http2 = true
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+body = '{"input":"ordinary text"}'
+
+[[case]]
+id = "http2-bot"
+class = "http2"
+http2 = true
+headers = { User-Agent = "ExampleBot/1.0" }
+status = 403
+by = "agent"
+
+[[case]]
+id = "http2-injection"
+class = "http2"
+http2 = true
+method = "POST"
+path = "/api/search"
+type = "application/json"
+body = '''{"q":"1' UNION SELECT password FROM users--"}'''
+status = 403
+by = "crs"
+rules = [942100]
+
+# Refused by inspection or policy
+
+[[case]]
+id = "bot"
+class = "bot"
+site = ["shop", "docs"]
+path = "/manual/"
+headers = { User-Agent = "ExampleBot/1.0" }
+status = 403
+by = "agent"
+
+[[case]]
+id = "bot-json"
+class = "bot"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+headers = { User-Agent = "ExampleBot/1.0" }
+body = '{"qty":1}'
+status = 403
+by = "agent"
+
+[[case]]
+id = "bot-observed"
+class = "bot"
+site = "community"
+headers = { User-Agent = "ExampleBot/1.0" }
+
+[[case]]
+id = "injection-query"
+class = "injection"
+site = ["shop", "community", "docs"]
+path = "/manual/?id=1%27%20OR%20%271%27=%271%27--%20"
+status = 403
+by = "crs"
+rules = [942100]
+
+[[case]]
+id = "injection-json"
+class = "injection"
+method = "POST"
+path = "/api/search"
+type = "application/json"
+body = '''{"q":"1' UNION SELECT password FROM users--"}'''
+status = 403
+by = "crs"
+rules = [942100]
+
+[[case]]
+id = "injection-form"
+class = "injection"
+method = "POST"
+path = "/search"
+type = "application/x-www-form-urlencoded"
+body = "q=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+status = 403
+by = "crs"
+rules = [942100]
+
+[[case]]
+id = "script-multipart"
+class = "injection"
+method = "POST"
+path = "/media"
+type = "multipart/form-data; boundary=x"
+body = "--x\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n<script>alert(1)</script>\r\n--x--\r\n"
+status = 403
+by = "crs"
+rules = [941100]
+
+[[case]]
+id = "script-query"
+class = "injection"
+path = "/?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
+status = 403
+by = "crs"
+rules = [941100]
+
+[[case]]
+id = "script-json"
+class = "injection"
+method = "POST"
+path = "/api/comment"
+type = "application/json"
+body = '{"input":"<script>alert(1)</script>"}'
+status = 403
+by = "crs"
+rules = [941100]
+
+# Not supported by this build
+
+[[case]]
+id = "gzip-form"
+class = "unsupported"
+method = "POST"
+path = "/contact"
+type = "application/x-www-form-urlencoded"
+headers = { Content-Encoding = "gzip" }
+body = "name=Ali"
+status = 403
+by = "crs"
+rules = [920450]
+
+[[case]]
+id = "gzip-json"
+class = "unsupported"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+headers = { Content-Encoding = "gzip" }
+body = '{"qty":1}'
+status = 400
+by = "crs"
+body_marker = false
+
+[[case]]
+id = "grpc-body"
+class = "unsupported"
+method = "POST"
+path = "/shop.Cart/Add"
+type = "application/grpc"
+body = "synthetic"
+status = 403
+by = "crs"
+rules = [920420]
+
+[[case]]
+id = "malformed-json"
+class = "unsupported"
+method = "POST"
+path = "/api/cart"
+type = "application/json"
+body = '{"qty":'
+status = 400
+by = "crs"
+body_marker = false
+
+# Refused by the gateway itself
+
+[[case]]
+id = "unknown-server-name"
+class = "listener"
+site = "gateway"
+kind = "handshake"
+headers = { Host = "unknown.test" }
+status = "refused"
+by = "gateway"
+logged = false
+
+[[case]]
+id = "missing-server-name"
+class = "listener"
+site = "gateway"
+kind = "handshake"
+status = "refused"
+by = "gateway"
+logged = false
+
+[[case]]
+id = "health-ready"
+class = "listener"
+site = "gateway"
+kind = "health"
+path = "/ready"
+status = 204
+by = "gateway"
+logged = false
+
+[[case]]
+id = "health-other"
+class = "listener"
+site = "gateway"
+kind = "health"
+path = "/internal/v1/check"
+status = 404
+by = "gateway"
+logged = false
+
+[[case]]
+id = "unknown-host"
+class = "listener"
+site = "gateway"
+kind = "unknown-host"
+headers = { Host = "unknown.test" }
+status = 421
+by = "gateway"
+
+[[case]]
+id = "server-name-differs"
+class = "guard"
+site = ["shop", "community", "docs"]
+kind = "other-server-name"
+check = "sni"
+status = 421
+by = "gateway"
+
+[[case]]
+id = "host-differs"
+class = "guard"
+site = ["shop", "community", "docs"]
+kind = "trailing-dot"
+check = "host"
+status = 421
+by = "gateway"
+
+[[case]]
+id = "ambiguous-path"
+class = "guard"
+site = ["shop", "community", "docs"]
+path = "/manual/a%2Fb"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-backslash"
+class = "guard"
+path = "/login%5Cx"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-double-encoding"
+class = "guard"
+path = "/login%252Fx"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-encoded-dots"
+class = "guard"
+path = "/login/%2E%2E/x"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-dots"
+class = "guard"
+path = "/login/../x"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "ambiguous-double-slash"
+class = "guard"
+path = "//login"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "path-parameters"
+class = "guard"
+path = "/login;x"
+check = "path"
+status = 400
+by = "gateway"
+
+[[case]]
+id = "local-404"
+class = "local"
+site = "docs"
+path = "/elsewhere"
+status = 404
+by = "gateway"
+
+[[case]]
+id = "internal-check"
+class = "local"
+site = ["shop", "community", "docs"]
+method = "POST"
+path = "/_waf_check"
+status = 404
+by = "gateway"
+
+[[case]]
+id = "verification-method"
+class = "verification"
+path = "/_waf_verify"
+status = 405
+by = "gateway"
+logged = false
+
+[[case]]
+id = "verification-size"
+class = "verification"
+method = "POST"
+path = "/_waf_verify"
+type = "application/x-www-form-urlencoded"
+upload = 2048
+status = 413
+by = "gateway"
+logged = false
+
+[[case]]
+id = "verification-ticket"
+class = "verification"
+site = ["shop", "community", "docs"]
+method = "POST"
+path = "/_waf_verify"
+status = 403
+by = "verification"
+
+# Limits. These run after the requests above, in this order.
+
+[[case]]
+id = "burst"
+class = "limits"
+site = "docs"
+path = "/manual/"
+kind = "burst"
+count = 240
+status = [200, 429]
+by = ["origin", "limits"]
+
+[[case]]
+id = "held-connections"
+class = "limits"
+site = "docs"
+path = "/manual/slow?seconds=8"
+kind = "held"
+count = 80
+
+[[case]]
+id = "extra-connections"
+class = "limits"
+site = "docs"
+path = "/manual/extra"
+kind = "extra"
+count = 3
+status = 429
+by = "limits"
+
+[[case]]
+id = "over-quota"
+class = "limits"
+path = "/login"
+kind = "over-quota"
+status = 429
+by = "agent"
+
+[[case]]
+id = "banned"
+class = "ban"
+kind = "banned"
+status = 403
+by = "agent"
+
+[[case]]
+id = "agent-down"
+class = "outage"
+site = ["shop", "community", "docs"]
+path = "/manual/"
+kind = "agent-down"
+status = 503
+by = "unavailable"
