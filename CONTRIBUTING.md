@@ -62,6 +62,7 @@ uv run --frozen python demo/verify.py
 | `verify_buffer.py` | Event buffering while the database is down |
 | `verify_exceptions.py` | CRS exceptions: scope, conflicting hosts, refused input, reloads and end dates |
 | `verify_rules.py` | Refused or damaged CRS rules, and exceptions after each restart |
+| `verify_loader.py` | Faults while exceptions load: no disk space, a stopped loader, a refused reload |
 | `verify_telemetry.py` | Lost events, warnings, Redis monitoring, health checks and private data in logs and backups |
 | `verify_privileges.py` | Database and Redis permissions, signed policies |
 | `verify_recovery.py` | Backup and restore |

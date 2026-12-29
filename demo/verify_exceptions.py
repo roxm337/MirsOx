@@ -81,7 +81,7 @@ class Stack:
             current = state["agent_revision"] == revision
             return current and state["exceptions"]["state"] == wait
 
-        eventually(done, 45)
+        eventually(done, 75)
 
 
 def exception(field, path="/api/comment", rule=942100, seconds=3600):

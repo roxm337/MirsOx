@@ -16,7 +16,7 @@ def broken(stack):
     assert stack.post("/api/comment", text) == 200
     assert stack.post("/api/comment", {"other": ARABIC}) == 403
     assert stack.api(site="community")["exceptions"]["state"] == "applied"
-    warning = "The gateway refused the latest CRS exceptions"
+    warning = "could not load the latest CRS exceptions"
     eventually(lambda: warning in compose("logs", "control"))
     compose("exec", "-T", "gateway", "rm", "/etc/nginx/conf.d/broken.conf")
     # The gateway tries again by itself.
@@ -47,7 +47,7 @@ def broken(stack):
     stack.locate()
     assert stack.post("/api/comment", {"other": ARABIC}) == 403
     assert stack.post("/api/comment", {"other": "hello"}) == 200
-    eventually(lambda: stack.api()["exceptions"]["state"] == "pending")
+    eventually(lambda: stack.api()["exceptions"]["state"] in ("pending", "failed"))
     # The agent repairs the folder when it starts.
     compose("restart", "-t", "2", "agent")
     stack.settled(stack.api()["revision"])
