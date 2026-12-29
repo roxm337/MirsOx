@@ -20,6 +20,9 @@ jobs:
     name: Check the version
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -35,6 +38,16 @@ jobs:
           # A release candidate can still have its changes under Unreleased.
           [ "$version" != "$base" ] || grep -q "^## \[$base\] - " CHANGELOG.md
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require a commit of main that passed every check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" = 0 ]; then
+            echo "::error::Tag a commit of main whose checks have passed"
+            exit 1
+          fi
 
   image:
     name: Build for ${{ matrix.platform }}
@@ -90,7 +103,8 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          tag="$IMAGE:candidate-$GITHUB_SHA"
+          # Two tags can name the same commit, so the commit is not enough.
+          tag="$IMAGE:candidate-${GITHUB_REF_NAME#v}"
           docker buildx imagetools create -t "$tag" \
             "$IMAGE@$(cat amd64.digest)" "$IMAGE@$(cat arm64.digest)"
           digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er .digest)
@@ -155,6 +169,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refuse a tag that moved or has a release already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The last line is the commit, also if the tag has a message.
+          commit=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME no longer names the tested commit"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME has a release already"
+            exit 1
+          fi
       - name: Pack the archive with the tested image
         run: ./deploy/archive.py "$VERSION" "$TESTED"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

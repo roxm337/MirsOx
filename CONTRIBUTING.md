@@ -89,11 +89,13 @@ Never commit `.runtime/`, `.env`, GeoIP databases, tokens or real client address
 For maintainers. A tag starts everything, and nothing is public until step 4.
 
 1. Set the version in `agent/Cargo.toml`, run `cargo check` to update `Cargo.lock`, and turn **Unreleased** in the changelog into the version and date. Merge that.
-2. Tag a release candidate, such as `v0.2.0-rc.1`, and push the tag. The [release workflow](.github/workflows/release.yml) builds one image, runs every suite on it for both processor types, scans it and prepares a signed draft.
-3. Install the draft on a test server with [the guide](guides/production.md), and update an installation of the former release.
+2. Wait until the checks of `main` pass. Tag that commit as a release candidate, such as `v0.2.0-rc.1`, and push the tag. The [release workflow](.github/workflows/release.yml) builds one image, runs every suite on it for both processor types, scans it and prepares a signed draft.
+3. Test the draft on a server. Only maintainers can download a draft, so fetch its files with `gh release download v0.2.0-rc.1`. Install one server from them with [the guide](guides/production.md), and update another one from the former release with `./mirsox update 0.2.0-rc.1 --archive FILE --signature FILE.sigstore.json`.
 4. Tag the version, such as `v0.2.0`, and push the tag. Edit the notes of the new draft and publish it.
 
-The package `ghcr.io/roxm337/mirsox` must be public. GitHub creates it as private with the first release, and only the owner can change that in the package settings.
+The package `ghcr.io/roxm337/mirsox` must be public before step 3. GitHub creates it as private with the first candidate, and only the owner can change that in the package settings.
+
+Never move a tag. If a candidate is wrong, delete its draft and tag the next one. The workflow stops if a tag moved while it ran or already has a release.
 
 ## License
 
