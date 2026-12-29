@@ -75,15 +75,15 @@ CRS sometimes reads ordinary text as an attack. Rule 942100, for example, takes 
 
 | Field | Meaning |
 | --- | --- |
-| CRS rule | A detection rule from 911000 to 944999. Scoring and setup rules cannot have an exception. |
+| CRS rule | A detection rule from 911000 to 944999. Scoring and setup rules cannot have an exception. A rule that checks only headers, cookies or the path has no field, so an exception for it does nothing. |
 | Path and below | `/api/comment` also covers `/api/comment/7`, but not `/api/comments`. Letter case matters, even with [`ignore_case`](sites.md#origins-that-serve-one-page-under-several-paths), and an alias needs its own exception. |
-| Field | `comment` or `comment[body]` for a form or query, `json.text` for JSON, `json.items[].note` for the items of a JSON list. Letter case does not matter. |
+| Field | `comment` or `comment[body]` for a form or query, `json.text` for JSON, `json.items[].note` for the items of a JSON list. Letter case does not matter. A query parameter with the same name, such as `?json.text=`, is covered too. |
 | Ends | At most 90 days ahead. ModSecurity checks the date on every request, so an exception ends on time even if the console is off. Publish a later date to renew it. |
 | Owner and reason | Shown to everyone who can open the site, and written to the audit log |
 
 Each site can have 20 exceptions. An exception for a JSON list covers its first 50 items. Later items are still checked, and an exception can cover one list level.
 
-**If the gateway refuses a change,** the former exceptions keep working and the console shows a notice. The gateway tries again every 30 seconds and logs the reason. Without any usable exceptions, CRS blocks as usual. After a CRS upgrade, the console also names exceptions whose rule no longer exists.
+**If a change cannot be loaded,** the former exceptions keep working, including one that you just removed. The console shows a notice and sends a [warning](operations.md#warnings). MirsOx keeps trying, and the gateway or agent log has the reason. Without any usable exceptions, CRS blocks as usual. After a CRS upgrade, the console also names exceptions whose rule no longer exists.
 
 **Loading a change** starts new nginx workers. Open requests and WebSockets continue on the old ones, which stay in memory until those connections close. The gateway therefore loads at most one change every 10 seconds.
 
