@@ -112,8 +112,8 @@ def save_settings(**values):
 def own(path):
     """Under sudo, files belong to whoever owns the folder around them."""
     if os.geteuid() == 0:
-        around = path.parent.stat()
-        os.chown(path, around.st_uid, around.st_gid)
+        parent = path.parent.stat()
+        os.chown(path, parent.st_uid, parent.st_gid)
 
 
 def folder(path, mode):
@@ -121,6 +121,13 @@ def folder(path, mode):
         path.mkdir()
         own(path)
     path.chmod(mode)
+
+
+def around(path, mode=0o755):
+    """Create the folders that a file needs."""
+    for part in reversed(path.parents):
+        if not part.exists():
+            folder(part, mode)
 
 
 def replace(path, data, mode=0o644):
@@ -159,10 +166,15 @@ def ready():
 @contextlib.contextmanager
 def alone():
     """One command at a time. A certbot hook waits for a running update."""
-    with (RUNTIME / "lock").open("a") as lock:
+    global held
+    with (RUNTIME / "lock").open("a") as held:
         own(RUNTIME / "lock")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(held, fcntl.LOCK_EX)
         yield
+
+
+# The open lock file, for the new version during an update
+held = None
 
 
 # What ran before
@@ -188,11 +200,23 @@ def release():
         return None
 
 
+def shipped():
+    """The files that this release came with, and what was in them."""
+    return (release() or {"files": {}})["files"]
+
+
 def program():
-    """The files of MirsOx itself, by name. Only a release can replace them."""
+    """The files of MirsOx itself, by name. Only a release can replace them. The operator
+    may have deleted some, such as the guides."""
     known = release()
     names = [*known["files"], RELEASE.name] if known else []
-    return {name: ROOT / name for name in names}
+    return {name: ROOT / name for name in names if (ROOT / name).is_file()}
+
+
+def changed():
+    """Files of MirsOx that the operator edited."""
+    files = program()
+    return [n for n, was in shipped().items() if n in files and digest(files[n]) != was]
 
 
 def snapshot(files=None):
@@ -210,7 +234,7 @@ def snapshot(files=None):
         }
     for name, (data, mode) in files.items():
         path = draft / "program" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
+        around(path, 0o700)
         replace(path, data, mode)
     draft.rename(HISTORY / number)
     return number
@@ -220,16 +244,28 @@ def kept_files(number):
     """Where each file of a snapshot belongs."""
     kept = HISTORY / number
     found = {kept / name: path for name, path in KEPT.items()}
-    files = sorted(p for p in (kept / "program").rglob("*") if p.is_file())
+
+    def unreadable(error):
+        # A copy from git has no such folder. Any other gap would look like deleted files.
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    tree = os.walk(kept / "program", onerror=unreadable)
+    files = sorted(Path(top, name) for top, _, names in tree for name in names)
     return {
         **found,
         **{path: ROOT / path.relative_to(kept / "program") for path in files},
     }
 
 
+def same(kept, path):
+    # Docker creates a folder in place of a file that is missing.
+    return path.is_file() and kept.read_bytes() == path.read_bytes()
+
+
 def differs(number):
     kept = kept_files(number)
-    if any(not p.exists() or k.read_bytes() != p.read_bytes() for k, p in kept.items()):
+    if not all(same(was, path) for was, path in kept.items()):
         return True
     return not set(program().values()) <= set(kept.values())
 
@@ -247,11 +283,15 @@ def put_back(number):
     files = kept_files(number)
     gone = state().get("gone", [])
     if state().get("restoring") != number:
-        gone = [n for n, path in program().items() if path not in files.values()]
+        # A snapshot of a copy from git does not say which files belong to it.
+        known = version_of(number) is not None
+        gone = [n for n, p in program().items() if known and p not in files.values()]
     remember(restoring=number, gone=gone)
     for kept, path in files.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists() or kept.read_bytes() != path.read_bytes():
+        around(path)
+        if not same(kept, path):
+            if path.is_dir():
+                path.rmdir()
             replace(path, kept.read_bytes(), kept.stat().st_mode & 0o777)
     for name in gone:
         (ROOT / name).unlink(missing_ok=True)
@@ -285,12 +325,18 @@ def finish():
 def set_aside():
     """Keep the operator's files next to the working ones, to correct them later."""
     running = state().get("applied")
-    for name, path in KEPT.items():
-        if running and (HISTORY / running / name).read_bytes() == path.read_bytes():
-            continue
-        copy = CONFIG / f"{name}.refused"
-        replace(copy, path.read_bytes(), path.stat().st_mode & 0o777)
-        print(f"Your {name} is in config/{copy.name}")
+    present = {name: (name, path) for name, path in KEPT.items()}
+    # Also files of MirsOx that the operator changed. The others belong to a release.
+    for name in changed():
+        label = f"mirsox-{name.replace('/', '-')}"
+        present[f"program/{name}"] = (label, ROOT / name)
+    for name, (label, path) in present.items():
+        if running:
+            kept = HISTORY / running / name
+            if kept.is_file() and same(kept, path):
+                continue
+        copy(path, CONFIG / f"{label}.refused")
+        print(f"Your {path.relative_to(ROOT)} is in config/{label}.refused")
 
 
 def version_of(number):
@@ -445,34 +491,57 @@ def existing(project):
     return volume.returncode == 0, (RUNTIME / "db_password").exists()
 
 
+def copy(source, target):
+    """Also over an earlier copy that is read-only, as the secrets are."""
+    source = Path(source)
+    replace(Path(target), source.read_bytes(), source.stat().st_mode & 0o777)
+
+
 def move_in(source):
-    """Bring an installation from another folder, with its secrets and settings."""
-    if (RUNTIME / "db_password").exists():
+    """Bring an installation from another folder, with its secrets and settings. This can
+    run again until the setup is complete, for example after a mistake in an option."""
+    here, there = RUNTIME / "db_password", source / ".runtime/db_password"
+    if not there.exists():
+        raise Problem(f"There is no installation in {source}")
+    if source == ROOT:
+        raise Problem("Name the folder of the other installation with --from")
+    complete = "deploy/production.yaml" in setting("COMPOSE_FILE")
+    if here.exists() and (complete or not same(there, here)):
         raise Problem(
             "This folder has its own secrets already. Use a fresh copy with --from"
         )
-    if not (source / ".runtime/db_password").exists():
-        raise Problem(f"There is no installation in {source}")
     for name in (".runtime", "config"):
         if (source / name).exists():
-            shutil.copytree(source / name, ROOT / name, dirs_exist_ok=True)
-            own(ROOT / name)
-    for name in (".env", "compose.override.yaml"):
-        path = source / name
-        if path.exists():
-            replace(ROOT / name, path.read_bytes(), path.stat().st_mode & 0o777)
+            shutil.copytree(
+                source / name, ROOT / name, dirs_exist_ok=True, copy_function=copy
+            )
+            for path in (ROOT / name, *sorted((ROOT / name).rglob("*"))):
+                own(path)
     for path in (source / "geoip").glob("*.mmdb"):
-        shutil.copy2(path, ROOT / "geoip")
+        copy(path, ROOT / "geoip" / path.name)
     # Those snapshots belong to the files of the other folder.
     shutil.rmtree(HISTORY, ignore_errors=True)
     STATE.unlink(missing_ok=True)
+    # .env comes last, because it can mark a complete setup.
+    for name in ("compose.override.yaml", ".env"):
+        if (source / name).exists():
+            copy(source / name, ROOT / name)
     print(f"Copied secrets and settings from {source}. The other folder stays as it is")
 
 
 def init(args):
+    for value in filter(None, (args.listen_https, args.listen_http)):
+        listen(value)
+    for name in args.network:
+        if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
+            raise Problem(f"Invalid Docker network name: {name}")
     if args.source:
         move_in(Path(args.source).resolve())
         if "deploy/production.yaml" in setting("COMPOSE_FILE"):
+            print(
+                'If certbot renews your certificates, run the command under "Renew'
+                ' certificates" in guides/production.md again. It still uses the other folder'
+            )
             print("Next: ./mirsox check, then ./mirsox up")
             return
         # The demo profile keeps its sites in a file that belongs to MirsOx.
@@ -485,8 +554,6 @@ def init(args):
         raise Problem(
             "Use lowercase letters, digits, hyphens and underscores for --project"
         )
-    for value in filter(None, (args.listen_https, args.listen_http)):
-        listen(value)
     data, keys = existing(project)
     if data and not keys:
         raise Problem(
@@ -500,9 +567,12 @@ def init(args):
         )
     if args.adopt and not data:
         raise Problem(f"There is no installation named {project} to adopt")
-    for name in args.network:
-        if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
-            raise Problem(f"Invalid Docker network name: {name}")
+    sample = shipped().get("demo/sites.toml") == digest(ROOT / "demo/sites.toml")
+    if args.adopt and sample and not args.sites and not SITES.exists():
+        raise Problem(
+            "demo/sites.toml has only the samples of this release. Name the folder of your"
+            " installation with --from, or its site file with --sites"
+        )
     os.umask(0o077)
     folder(RUNTIME, 0o700)
     for path in (CERTS, RUNTIME / "metrics", RUNTIME / "acme", CONFIG):
@@ -864,10 +934,31 @@ def stores():
     return hashlib.sha256(b"".join(rules)).hexdigest()
 
 
-def prepare(returning=False):
-    """Everything that can refuse the configuration while the services still run."""
+def ground():
+    """Secrets, access rules and the database, as the present files want them."""
     provision()
     compose("up", "-d", "--no-build", "--wait", "db")
+
+
+def abandon(number):
+    """Return to files whose services still run, after others were refused. False if these
+    services may not run."""
+    doubt = state().get("unproven")
+    remember(unproven=True)
+    put_back(number)
+    try:
+        # The refused files may have changed the access rules and the database already.
+        ground()
+    except Problem as problem:
+        print(problem, file=sys.stderr)
+        return False
+    remember(unproven=doubt)
+    return not doubt
+
+
+def prepare(returning=False):
+    """Everything that can refuse the configuration while the services still run."""
+    ground()
     if returning:
         bootstrap("revert")
     bootstrap("plan")
@@ -998,9 +1089,9 @@ def up(args):
 def rollback(args):
     ready()
     finish()
-    known, changed = state(), edited()
+    known, drop = state(), edited()
     # Files that do not run are a change that failed or never started. Drop that first.
-    target = known.get("applied" if changed else "previous")
+    target = known.get("applied" if drop else "previous")
     if args.release:
         target = known.get("older")
         if target is None or version_of(target) == (release() or {}).get("version"):
@@ -1008,7 +1099,7 @@ def rollback(args):
     if target is None:
         raise Problem("There is no earlier configuration to return to")
     present = snapshot()
-    if changed:
+    if drop:
         set_aside()
     try:
         put_back(target)
@@ -1016,12 +1107,13 @@ def rollback(args):
         sites = checked(applications=False)
         prepare(returning=True)
     except BaseException:
-        put_back(present)
+        # The services do not run files that were never started.
+        put_back(present) if drop else abandon(present)
         raise
     try:
         restart(sites)
     except Offline as problem:
-        if changed:
+        if drop:
             raise
         print(problem, file=sys.stderr)
         print("Going back to the present configuration", file=sys.stderr)
@@ -1032,7 +1124,7 @@ def rollback(args):
     went_live()
     if args.release:
         print(f"MirsOx {release()['version']} runs again with its configuration")
-    elif changed:
+    elif drop:
         print("The configuration that worked runs again")
     else:
         print("The earlier configuration runs again. ./mirsox rollback undoes this")
@@ -1100,9 +1192,12 @@ def unpack(archive, version):
 
 
 def order(version):
-    """1.2.0-rc.1 comes before 1.2.0."""
+    """1.2.0-rc.2 comes before 1.2.0-rc.10, and both before 1.2.0."""
     numbers, _, early = version.partition("-")
-    return [int(part) for part in numbers.split(".")], not early, early
+    parts = [
+        (not p.isdigit(), int(p) if p.isdigit() else 0, p) for p in early.split(".")
+    ]
+    return [int(part) for part in numbers.split(".")], not early, parts
 
 
 def update(args):
@@ -1122,10 +1217,10 @@ def update(args):
         raise Problem(
             "Some files do not run yet. Run ./mirsox up or ./mirsox rollback first"
         )
-    changed = [n for n, d in known["files"].items() if digest(ROOT / n) != d]
-    if changed and not args.overwrite:
+    mine = changed()
+    if mine and not args.overwrite:
         raise Problem(
-            f"You changed files that belong to MirsOx: {', '.join(changed)}\n"
+            f"You changed files that belong to MirsOx: {', '.join(mine)}\n"
             "Keep a copy of your changes, then add --overwrite"
         )
     with tempfile.TemporaryDirectory(dir=RUNTIME, prefix="update-") as private:
@@ -1146,6 +1241,11 @@ def update(args):
         else:
             verify_signature(archive, signature, version)
         files = unpack(archive, version)
+    if yours := in_the_way(files):
+        raise Problem(
+            f"The new version brings files with the names of yours: {', '.join(yours)}\n"
+            "Move yours to another place first. Nothing was changed"
+        )
     working = state()["applied"]
     print(f"Updating {known['version']} to {version}")
     put_back(snapshot(files))
@@ -1158,25 +1258,52 @@ def update(args):
     if failed:
         # The new version returns to the former one if it stopped anything. Otherwise only
         # its files are in place.
-        if edited():
-            put_back(working)
-        raise Problem(
+        runs = abandon(working) if edited() else True
+        back = (
             f"The update did not work. The files of MirsOx {known['version']} are back"
+        )
+        raise Problem(
+            back if runs else f"{back}, but your sites can be offline. Run ./mirsox up"
         )
     print(
         f"MirsOx {version} runs. ./mirsox rollback --release returns to {known['version']}"
     )
 
 
+def in_the_way(files):
+    """Files of the operator that a new version would replace or cannot go around."""
+    own_files, found = program().values(), []
+    for name, (data, _) in files.items():
+        path = ROOT / name
+        if path in own_files:
+            continue
+        if path.is_file() and path.read_bytes() == data:
+            continue
+        # An empty folder is what Docker leaves for a missing file.
+        taken = any(path.iterdir()) if path.is_dir() else path.exists()
+        if taken or any(part.is_file() for part in path.parents):
+            found.append(name)
+    return found
+
+
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
 def start_new_version():
-    # This process holds the lock for the new one.
+    # Both processes hold the lock, so it stays closed if this one ends first.
     environment = {**os.environ, "MIRSOX_UPDATING": "1"}
     command = [sys.executable, "mirsox", "up"]
-    return subprocess.run(command, check=False, cwd=ROOT, env=environment).returncode
+    locks = (held.fileno(),)
+    new = subprocess.Popen(command, cwd=ROOT, env=environment, pass_fds=locks)
+    try:
+        return new.wait()
+    except KeyboardInterrupt as stopped:
+        # A terminal tells both processes, and a signal reaches only this one.
+        if stopped.args:
+            new.send_signal(signal.SIGTERM)
+        new.wait()
+        raise
 
 
 # certificate
@@ -1390,7 +1517,7 @@ def arguments():
 
 
 def stop(number, frame):
-    raise KeyboardInterrupt
+    raise KeyboardInterrupt(number)
 
 
 def main():
@@ -1407,13 +1534,18 @@ def main():
                 chosen.function(chosen)
     except Problem as error:
         sys.exit(f"{error}")
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, OSError) as error:
+        reason = "\nInterrupted"
+        if isinstance(error, OSError):
+            reason = f"{error.strerror or error}: {error.filename or 'no file'}"
+        if isinstance(error, PermissionError):
+            reason += "\nRun this command as the owner of that file, or with sudo"
         if stopping:
-            sys.exit(
-                "\nInterrupted while the services restarted. Your sites can be offline.\n"
+            reason += (
+                "\nThis was while the services restarted. Your sites can be offline.\n"
                 "Run ./mirsox rollback for the configuration that worked, or ./mirsox up again"
             )
-        sys.exit("\nInterrupted")
+        sys.exit(reason)
 
 
 if __name__ == "__main__":

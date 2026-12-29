@@ -1,13 +1,18 @@
 """Unit tests for ./mirsox. No containers. They stop it at every step and start again."""
 
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
+import shutil
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -53,7 +58,7 @@ class Host:
         folder = tempfile.TemporaryDirectory()
         test.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.running = self.version = None
+        self.running = self.version = self.database = None
         for path in (".runtime/certs", "config"):
             (self.root / path).mkdir(parents=True)
         self.command = self.process()
@@ -80,7 +85,12 @@ class Host:
         module.checked = lambda applications=True: []
         module.inventory = lambda file=None: {"sites": []}
         module.provision = lambda: None
-        module.compose = lambda *args, **options: None
+
+        def compose(*args, **options):
+            if args[0] == "up" and args[-1] == "db":
+                self.database = (self.program(), self.files())
+
+        module.compose = compose
         module.stores = lambda: "same"
         module.images = lambda: None
         module.verify_signature = lambda archive, signature, version: None
@@ -164,6 +174,7 @@ class Configuration(unittest.TestCase):
         """The files are one configuration, and it is the one that runs."""
         self.assertIn(host.files(), [(name,) * 3 for name in allowed])
         self.assertEqual(host.running, host.files())
+        self.assertEqual(host.database, (host.program(), host.files()))
         self.assertFalse(host.command.edited())
         self.assertFalse(host.command.unfinished())
 
@@ -339,7 +350,9 @@ class Updates(unittest.TestCase):
     def whole(self, host, *allowed):
         """One version with all of its files, and it is the one that runs."""
         self.assertIn(host.program(), allowed)
-        self.assertEqual((host.version, host.running), (host.program(), host.files()))
+        now = (host.program(), host.files())
+        self.assertEqual((host.version, host.running), now)
+        self.assertEqual(host.database, now)
         self.assertFalse(host.command.edited())
         self.assertFalse(host.command.unfinished())
 
@@ -471,6 +484,160 @@ class Updates(unittest.TestCase):
         (host.root / "release.json").unlink()
         self.assertIn("comes from git", host.run("update", options=options))
 
+    def test_edits_of_release_files_are_set_aside_before_they_are_undone(self):
+        for command in ("up", "rollback"):
+            with self.subTest(command):
+                host = self.installed()
+                (host.root / "gateway/a.inc").write_text("broken by me")
+                message = host.run(command)
+                self.assertEqual("runs again" in (message or ""), command == "up")
+                self.whole(host, self.OLD)
+                kept = host.command.CONFIG / "mirsox-gateway-a.inc.refused"
+                self.assertEqual(kept.read_text(), "broken by me")
+
+    def test_a_deleted_file_of_the_release_stops_no_command(self):
+        def lost(host, name="only-old"):
+            (host.root / name).unlink()
+            return {k: v for k, v in self.OLD.items() if k != name}
+
+        host = self.installed()
+        rest = lost(host)
+        self.assertIsNone(host.run("up"))
+        self.whole(host, rest)
+        self.assertIsNone(host.run("update", options=self.options(host, self.NEW)))
+        self.whole(host, self.NEW)
+        back = SimpleNamespace(release=True)
+        self.assertIsNone(host.run("rollback", options=back))
+        self.whole(host, rest)
+        host = self.installed()
+        lost(host, "gateway/a.inc")
+        # Docker makes a folder in place of a missing file.
+        (host.root / "gateway/a.inc").mkdir()
+        self.assertIsNone(host.run("rollback"))
+        self.whole(host, self.OLD)
+
+    def test_nothing_is_deleted_when_the_former_files_are_unknown(self):
+        host = Host(self)
+        host.write("one")
+        self.assertIsNone(host.run("up"))
+        # A release unpacked over a copy from git
+        for name, text in self.OLD.items():
+            (host.root / name).parent.mkdir(exist_ok=True)
+            (host.root / name).write_text(text)
+        host.write("broken")
+        self.assertIn("the former one runs again", host.run("up"))
+        self.assertEqual(host.program(), self.OLD)
+        self.assertEqual(host.running, ("one",) * 3)
+        self.assertIsNone(host.run("up"))
+        self.whole(host, self.OLD)
+        # A snapshot that this user cannot read
+        [kept] = host.command.HISTORY.glob(f"{host.command.state()['applied']}/program")
+        self.addCleanup(kept.chmod, 0o700)
+        kept.chmod(0)
+        host.write("broken")
+        self.assertIn("Permission denied", host.run("up"))
+        self.assertEqual(host.program(), self.OLD)
+        kept.chmod(0o700)
+        self.assertIsNone(host.run("rollback"))
+        self.whole(host, self.OLD)
+
+    def test_a_refused_update_returns_the_database_too(self):
+        host = self.installed()
+        process = host.process
+
+        def picky():
+            module = process()
+
+            def refuse(step):
+                if "0.2.1" in host.program()["release.json"]:
+                    raise module.Problem("No stored policy fits")
+
+            module.bootstrap = refuse
+            return module
+
+        host.process = picky
+        options = self.options(host, self.NEW)
+        writes = host.writes("update", options)
+        self.whole(host, self.OLD)
+        for error in (Killed, KeyboardInterrupt, OSError):
+            for moment in range(1, writes + 1):
+                with self.subTest(error=error.__name__, moment=moment):
+                    host.run("update", moment, error, self.options(host, self.NEW))
+                    if host.command.edited() or host.command.unfinished():
+                        host.run("rollback")
+                    self.whole(host, self.OLD)
+
+    def test_own_files_with_new_names_are_not_replaced(self):
+        host = self.installed()
+        (host.root / "only-new").write_text("mine")
+        for overwrite in (False, True):
+            options = self.options(host, self.NEW, overwrite=overwrite)
+            self.assertIn(
+                "names of yours: only-new", host.run("update", options=options)
+            )
+            self.assertEqual((host.root / "only-new").read_text(), "mine")
+        (host.root / "only-new").write_text(self.NEW["only-new"])
+        self.assertIsNone(host.run("update", options=options))
+        self.whole(host, self.NEW)
+
+    def test_under_sudo_everything_belongs_to_the_owner(self):
+        host = self.installed()
+        deep = {**contents("0.2.1", "new/deep/file")}
+        given, old = self.options(host, deep), set(host.root.rglob("*"))
+        owned = set()
+
+        def chown(path, *owner):
+            owned.add(os.stat(path).st_ino)
+
+        with (
+            mock.patch("os.geteuid", return_value=0),
+            mock.patch("os.chown", side_effect=chown),
+        ):
+            self.assertIsNone(host.run("update", options=given))
+            made = set(host.root.rglob("*")) - old
+            self.assertIn(host.root / "new/deep", made)
+            wrong = {p for p in made if p.stat().st_ino not in owned}
+            self.assertFalse(wrong)
+
+    def test_the_lock_stays_closed_while_the_new_version_works(self):
+        host = self.installed()
+        lock, ready = host.root / ".runtime/lock", host.root / "ready"
+        (host.root / "mirsox").write_text(
+            "import pathlib, time\n"
+            "pathlib.Path('ready').write_text('x')\n"
+            "while not pathlib.Path('go').exists(): time.sleep(0.02)\n"
+        )
+        code = (
+            f"import sys; sys.path.insert(0, {str(SOURCE.parent / 'demo')!r})\n"
+            "from pathlib import Path\nfrom test_mirsox import load\n"
+            f"command = load(Path({str(host.root)!r}))\n"
+            "with command.alone(): command.start_new_version()\n"
+        )
+
+        def free():
+            with lock.open("a") as file:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+        def until(test):
+            end = time.monotonic() + 20
+            while not test():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.02)
+
+        old = subprocess.Popen([sys.executable, "-c", code])
+        self.addCleanup(old.wait)
+        self.addCleanup((host.root / "go").write_text, "x")
+        until(ready.exists)
+        old.send_signal(signal.SIGKILL)
+        old.wait()
+        self.assertFalse(free())
+        (host.root / "go").write_text("x")
+        until(free)
+
     def test_the_signature_is_checked_before_anything_changes(self):
         host = self.installed()
         command = load(host.root)
@@ -530,9 +697,91 @@ class Updates(unittest.TestCase):
 
     def test_versions_in_order(self):
         order = self.installed().command.order
-        names = ["0.2.0-rc.1", "0.2.0", "0.2.1", "0.10.0-rc.1", "0.10.0", "1.0.0"]
-        mixed = [names[i] for i in (3, 1, 5, 0, 4, 2)]
+        names = ["0.2.0-rc", "0.2.0-rc.2", "0.2.0-rc.10", "0.2.0", "0.2.1"]
+        names += ["0.10.0-rc.1", "0.10.0", "1.0.0"]
+        mixed = [names[i] for i in (3, 1, 7, 5, 0, 4, 2, 6)]
         self.assertEqual(sorted(mixed, key=order), names)
+
+
+class MovingIn(unittest.TestCase):
+    """init --from, with the real command and without Docker"""
+
+    def setUp(self):
+        self.former, self.host = Host(self), Host(self)
+        for name, text in (
+            (".runtime/db_password", "secret"),
+            (".runtime/certs/shop.key", "key"),
+            ("demo/sites.toml", "[[sites]] # mine"),
+            (".env", "MINE=1\n"),
+        ):
+            path = self.former.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+        (self.former.root / ".runtime/db_password").chmod(0o444)
+        for name in ("geoip", "demo"):
+            (self.host.root / name).mkdir()
+        sample = "[[sites]] # sample"
+        (self.host.root / "demo/sites.toml").write_text(sample)
+        listed = {"demo/sites.toml": hashlib.sha256(sample.encode()).hexdigest()}
+        description = {"version": "0.2.0", "files": listed}
+        (self.host.root / "release.json").write_text(json.dumps(description))
+        shutil.rmtree(self.host.root / "config")
+
+    def init(self, *arguments, volume=True):
+        command = self.host.process()
+        command.existing = lambda project: (
+            volume and project == "mirsox",
+            (command.RUNTIME / "db_password").exists(),
+        )
+        with mock.patch("sys.argv", ["mirsox", "init", *arguments]):
+            chosen = command.arguments()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            try:
+                command.init(chosen)
+            except command.Problem as problem:
+                return str(problem)
+        return output.getvalue()
+
+    def sites(self):
+        return (self.host.root / "config/sites.toml").read_text()
+
+    def test_a_mistake_in_an_option_can_be_corrected(self):
+        source = ("--from", str(self.former.root))
+        self.assertIn("Invalid Docker network", self.init(*source, "--network", "a b"))
+        self.assertIn("no installation named", self.init(*source, "--project", "other"))
+        self.assertIn("no installation named", self.init(*source, volume=False))
+        # These would keep the accounts and protect the samples.
+        self.assertIn("--from", self.init("--adopt"))
+        self.assertIn("Next: ./mirsox check", self.init(*source))
+        self.assertEqual(self.sites(), "[[sites]] # mine")
+        self.assertIn("MINE=1", (self.host.root / ".env").read_text())
+        (self.host.root / "config/sites.toml").write_text("edited")
+        self.assertIn("own secrets already", self.init(*source))
+        self.assertEqual(self.sites(), "edited")
+
+    def test_other_secrets_are_never_replaced(self):
+        (self.host.root / ".runtime/db_password").write_text("another")
+        message = self.init("--from", str(self.former.root))
+        self.assertIn("own secrets already", message)
+        text = (self.host.root / ".runtime/db_password").read_text()
+        self.assertEqual(text, "another")
+
+    def test_under_sudo_everything_belongs_to_the_owner(self):
+        owned = set()
+
+        def chown(path, *owner):
+            owned.add(os.stat(path).st_ino)
+
+        old = set(self.host.root.rglob("*"))
+        with (
+            mock.patch("os.geteuid", return_value=0),
+            mock.patch("os.chown", side_effect=chown),
+        ):
+            self.init("--from", str(self.former.root))
+        made = set(self.host.root.rglob("*")) - old
+        self.assertIn(self.host.root / ".runtime/certs/shop.key", made)
+        self.assertFalse({p for p in made if p.stat().st_ino not in owned})
 
 
 class Certificates(unittest.TestCase):
