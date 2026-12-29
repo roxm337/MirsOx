@@ -9,6 +9,12 @@ platform=${2:-}
 name=${3:-mirsox}
 grype=ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
 syft=ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+# The vulnerability database takes several gigabytes. A full disk stops Docker for everyone.
+free=$(($(df -Pk . | awk 'END { print $4 }') / 1048576))
+if [ "$free" -lt 15 ]; then
+    echo "This scan needs 15 GB of free disk space. Only $free GB are free" >&2
+    exit 1
+fi
 mkdir -p dist
 login=${DOCKER_CONFIG:-$HOME/.docker}/config.json
 [ -f "$login" ] || login=/dev/null
