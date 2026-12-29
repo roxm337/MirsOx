@@ -206,6 +206,8 @@ class Config(unittest.TestCase):
             ("client_max_body_size 1k;", "", "missing_control:1k_limit"),
             ("X-Generation 3f5746e1", "X-Generation 0", "generation"),
             ("listen 127.0.0.1:8090;", "listen 8090;", "missing_listener"),
+            ("stub_status;", "return 200;", "health_target"),
+            ("stub_status;", "proxy_pass http://x;", "health_target"),
         ):
             with self.subTest(problem=problem):
                 files = dump(self.manifest)

@@ -33,7 +33,7 @@ The gateway checks site identity and path constraints before forwarding. The lon
 | Internal check | Gateway issues an internal subrequest to the policy agent with selected metadata and no request body | Never |
 | Verification | Gateway restricts the browser endpoint to POST with a burst limit, 1 KiB limit and CRS. Agent validates the ticket. | Never |
 | Error handlers | Gateway handles refusal, challenge, quota or unavailability locally | Never from the handler |
-| Private health | Loopback readiness checks the agent generation. Other paths return 404. | Never |
+| Private health | Loopback readiness checks the agent generation. A loopback status page returns nginx's request counter. Other paths return 404. | Never |
 
 ## Protocol support
 
@@ -141,7 +141,7 @@ docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {
   $(docker compose ps -aq) > .runtime/images.txt
 ```
 
-Send requests through the assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker appears when the rule engine received a request body. A separate marker identifies the exact verification URI, which intentionally has access logging disabled. These markers do not change the anomaly score.
+Send requests through the assigned TLS port. The phase 1 marker observes the Host header. The phase 2 marker appears when the rule engine received a request body. A separate marker identifies the exact verification URI, which intentionally has no decision log line and no event. These markers do not change the anomaly score.
 
 After requests finish and WebSockets close, capture a snapshot before stopping the disposable stack.
 

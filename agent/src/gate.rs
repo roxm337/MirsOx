@@ -9,6 +9,30 @@ use tokio::{
     time::timeout,
 };
 
+/// One call to a Redis store. A cancelled call has no result to record.
+#[derive(Default)]
+pub struct Call {
+    elapsed: Option<Duration>,
+    failed: bool,
+}
+
+impl Call {
+    pub async fn time<T, E>(&mut self, call: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+        let start = Instant::now();
+        let result = call.await;
+        self.elapsed = Some(start.elapsed());
+        self.failed = result.is_err();
+        result
+    }
+}
+
+#[derive(Default)]
+pub struct Calls {
+    pub total: Option<Duration>,
+    pub cache: Call,
+    pub limits: Call,
+}
+
 pub struct Gate {
     slots: Semaphore,
     waiting: Semaphore,
@@ -66,7 +90,7 @@ impl Gate {
         &self,
         started: Instant,
         entered: Option<Instant>,
-        redis: Option<Duration>,
+        calls: &Calls,
         failure: Option<&str>,
     ) {
         let end = Instant::now();
@@ -75,9 +99,17 @@ impl Gate {
             s.wait.add(at.duration_since(started));
             s.execution.add(end.duration_since(at));
         }
-        if let Some(elapsed) = redis {
+        if let Some(elapsed) = calls.total {
             s.redis.add(elapsed);
         }
+        if let Some(elapsed) = calls.cache.elapsed {
+            s.cache.add(elapsed);
+        }
+        if let Some(elapsed) = calls.limits.elapsed {
+            s.limits.add(elapsed);
+        }
+        s.cache_errors += u64::from(calls.cache.failed);
+        s.limits_errors += u64::from(calls.limits.failed);
         match failure {
             Some("queue-full") => s.full += 1,
             Some("queue-timeout") => s.queue_timeouts += 1,
@@ -116,6 +148,24 @@ mod tests {
         drop(slot);
         let _next = gate.enter().await.unwrap();
         assert_eq!(gate.snapshot().active, 1);
+    }
+
+    #[tokio::test]
+    async fn stores_are_measured_separately() {
+        let gate = Gate::new(1, 0);
+        let mut calls = Calls::default();
+        calls.cache.time(async { Ok::<_, ()>(1) }).await.unwrap();
+        calls
+            .limits
+            .time(async { Err::<(), _>(()) })
+            .await
+            .unwrap_err();
+        let now = Instant::now();
+        gate.record(now, Some(now), &calls, Some("redis-error"));
+        gate.record(now, None, &Calls::default(), Some("queue-full"));
+        let s = gate.snapshot();
+        assert_eq!((s.cache.count, s.limits.count, s.redis.count), (1, 1, 0));
+        assert_eq!((s.cache_errors, s.limits_errors, s.redis_errors), (0, 1, 1));
     }
 
     #[tokio::test]

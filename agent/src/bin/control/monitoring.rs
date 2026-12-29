@@ -70,7 +70,9 @@ pub async fn report(
     let row = db
         .query_one(include_str!("report.sql"), &[&id, &seconds])
         .await?;
-    Ok(Json(row.get(0)))
+    let mut report: Value = row.get(0);
+    report["gaps"] = resources::gaps(&id, seconds).await;
+    Ok(Json(report))
 }
 
 pub type Hook = (reqwest::Client, reqwest::Url);

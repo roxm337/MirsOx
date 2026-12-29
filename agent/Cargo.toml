@@ -11,7 +11,7 @@ rust-version = "1.91"
 [dependencies]
 futures-util = {version="0.3",default-features=false,features=["std"]}
 axum = { version = "0.8.6", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "original-uri"] }
-tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","sync","fs"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","sync","fs","signal"] }
 regex = "1"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive", "rc"] }

@@ -495,6 +495,16 @@ by = "gateway"
 logged = false
 
 [[case]]
+id = "health-status"
+class = "listener"
+site = "gateway"
+kind = "health"
+path = "/status"
+status = 200
+by = "gateway"
+logged = false
+
+[[case]]
 id = "health-other"
 class = "listener"
 site = "gateway"

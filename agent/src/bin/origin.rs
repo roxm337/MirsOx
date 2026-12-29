@@ -4,7 +4,7 @@ use axum::{
     body::{Body, Bytes},
     extract::ws::{Message, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, Uri, header},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use serde_json::json;
@@ -43,10 +43,22 @@ fn slow(query: Option<&str>) -> Response {
     ([("x-accel-buffering", "no")], Body::from_stream(lines)).into_response()
 }
 
+// A page that CRS response inspection stops. The long version starts to reach the
+// visitor before the rules run.
+fn listing(padding: usize) -> Html<String> {
+    Html(format!(
+        "<html><head><title>Index of /</title></head><body><h1>Index of /</h1>{}</body></html>",
+        "<p>entry</p>\n".repeat(padding)
+    ))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
     let app = match std::env::args().nth(1).as_deref() {
-        Some("catalog") => Router::new().fallback(get(catalog).post(catalog)),
+        Some("catalog") => Router::new()
+            .route("/listing", get(|| async { listing(0) }))
+            .route("/listing/long", get(|| async { listing(20_000) }))
+            .fallback(get(catalog).post(catalog)),
         Some("forum") => Router::new()
             .route("/", get(|| async { Json(json!({"origin":"forum"})) }))
             .route(

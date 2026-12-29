@@ -15,6 +15,13 @@
       "owner": "agent"
     },
     {
+      "action": "request_counter",
+      "bind": "127.0.0.1:8090",
+      "class": "health",
+      "match": "= /status",
+      "owner": "gateway"
+    },
+    {
       "action": "404",
       "bind": "127.0.0.1:8090",
       "class": "local_reject",
@@ -109,5 +116,5 @@
       "site": "shop"
     }
   ],
-  "sites_conf_sha256": "43462834bff603da6a3efb4a087b294f3b930cbbc2dc15ef52c44c136f6cd836"
+  "sites_conf_sha256": "c0335bca3e50b29f3368843f51753069a79e7d1fd857115ba9ed9b089541ca29"
 }

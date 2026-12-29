@@ -17,6 +17,10 @@ ALTER TABLE traffic ADD COLUMN IF NOT EXISTS risk jsonb;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS bot_source text;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS rule_id text;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS crs jsonb;
+-- What decided the request. Rows from before 0.2 keep nulls.
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS revision bigint;
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS generation text;
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS engine text;
 CREATE INDEX IF NOT EXISTS traffic_crs_seq ON traffic(seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
 CREATE INDEX IF NOT EXISTS traffic_crs_client_at ON traffic(site,client,at,seq)

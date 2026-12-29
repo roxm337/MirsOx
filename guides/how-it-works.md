@@ -50,7 +50,7 @@ The service stores immutable policy revisions and publishes JSON by atomic renam
 
 If a saved policy cannot be published, the API returns 503 with that reason and the service retries until it succeeds. The audit log records **Policy saved** and **Policy published** as separate entries.
 
-A control or SQL outage leaves existing policy in memory. A cold start of the full stack requires the database.
+A control or SQL outage leaves existing policy in memory. A cold start of the full stack requires the database. If the control service restarts while the database is down, it waits for it and reports the outage meanwhile.
 
 ## Bootstrap job
 
@@ -76,9 +76,22 @@ Run `uv run --frozen python demo/verify_privileges.py` to exercise permission bo
 
 ## Data the gateway shares
 
-The gateway sends structured access metadata and transient ModSecurity connector diagnostics to the Rust collector over a private [nginx syslog socket](https://nginx.org/en/docs/syslog.html). Diagnostics can contain sensitive request fragments. Restrict access to the telemetry volume. The collector parses diagnostics in memory and discards the original text before queuing events. It never writes the diagnostic text, URI, query, matched values, cookies, authorization headers or body to the database. ModSecurity file auditing remains off.
+The gateway sends structured access metadata, nginx request errors and transient ModSecurity connector diagnostics to the Rust collector over a private [nginx syslog socket](https://nginx.org/en/docs/syslog.html). Errors and diagnostics can contain sensitive request fragments. Restrict access to the telemetry volume. The collector parses them in memory and discards the original text before queuing events. It never writes the diagnostic text, URI, query, matched values, cookies, authorization headers or body to the database or to a log. ModSecurity file auditing remains off.
+
+Each event names what decided it: the policy revision, the configuration generation and the versions of nginx, ModSecurity and CRS in the gateway. The generation is the start of the SHA-256 digest of `demo/sites.toml`. A request that the gateway or CRS refused before the policy check, or that the agent did not answer, has no revision. Events from before version 0.2 show these fields as unknown.
+
+A request to the verification endpoint leaves no event. The gateway sends only its ID, so the collector can release its CRS evidence and count the request.
 
 ## Event delivery and retention
+
+The table shows what a failure does to requests and records. The [operations guide](operations.md#when-a-part-fails) adds the warnings.
+
+| Unavailable | Requests | Records |
+| --- | --- | --- |
+| PostgreSQL | Checked with the policy in memory | Buffered on disk, then replayed |
+| Collector | Checked | Lost and counted |
+| Control service | Checked with the policy in memory | Stored |
+| Either Redis server, or the policy agent | Refused with 503 | Stored as errors |
 
 The collector container sets `net.unix.max_dgram_qlen` to 1,024 before binding the private syslog socket. This gives short bursts room to queue before the Rust reader receives them. The setting is confined to the collector network namespace. Override it with `WAF_EVENT_QUEUE` and recreate the collector to change the limit. A larger queue can hold more transient diagnostics in kernel memory. It does not provide disk persistence.
 
@@ -94,8 +107,8 @@ A sustained outage benchmark measured capacity and replay speed under synthetic 
 
 The Rust collector uses fast gzip compression when it reduces batch size. Both compressed `.batch.gz` files and earlier plain `.batch` files replay in sequence after a restart. Before downgrading to a collector without gzip support, let the queue drain and verify that pending events and bytes are zero. Each compressed file must decode to a single complete batch of at most 4 MiB. Compression provides no encryption.
 
-The queue holds up to 32 MiB of batch data as stored on disk or 4,096 files, whichever comes first. File metadata and the status file use additional space. Full queues preserve older batches and drop incoming batches. Files expire after seven days. Malformed batches are discarded and counted. An outage of the collector itself, a socket overflow, disk errors or a crash before a batch reaches storage can still leave gaps. After the collector restarts, each nginx worker also loses the first event it sends. Requests are still inspected and blocked during these gaps. Historical replay restores event totals. It does not recreate expired alert windows.
+The queue holds up to 32 MiB of batch data as stored on disk or 4,096 files, whichever comes first. File metadata and the status file use additional space. Full queues preserve older batches and drop incoming batches. Files expire after seven days. Malformed batches are discarded and counted. An outage of the collector itself, a socket overflow, disk errors or a crash before a batch reaches storage can still leave gaps. After the collector restarts, each nginx worker also loses the first event it sends. Requests are still inspected and blocked during these gaps. The collector finds them by comparing its records with nginx's own request counter, and keeps the period and cause of the last 100 gaps for seven days. When it is stopped normally, it stores what it has received first. Historical replay restores event totals. It does not recreate expired alert windows.
 
-Open **System health → Traffic event buffer** to check the backlog and disk use. The control service reads the status file independently of PostgreSQL. The authenticated `/v1/resources` response includes `buffer` and `/metrics` exports `waf_event_buffer_pending`, `waf_event_buffer_bytes`, `waf_event_buffer_limit_bytes`, `waf_event_buffer_replayed_total`, `waf_event_buffer_dropped_total` and `waf_event_buffer_errors_total`. Counts cover buffered records only. A replay counts acknowledged records including duplicates. The status snapshot refreshes every two seconds and expires after ten seconds. Counter changes since the last snapshot can be lost on restart. Investigate rising drops, errors or a queue that fails to drain after recovery.
+Open **System health → Traffic event buffer** to check the backlog, disk use, the age of the oldest event and the estimated time until the buffer is full. The control service reads the status file independently of PostgreSQL. The authenticated `/v1/resources` response includes `buffer` and `/metrics` exports `waf_event_buffer_pending`, `waf_event_buffer_bytes`, `waf_event_buffer_limit_bytes`, `waf_event_buffer_replayed_total`, `waf_event_buffer_dropped_total` and `waf_event_buffer_errors_total`, with [more metrics](operations.md#system-resource-monitoring) for age and files. Counts cover buffered records only. A replay counts acknowledged records including duplicates. The status snapshot refreshes every two seconds and expires after ten seconds. Counter changes since the last snapshot can be lost on restart. Investigate rising drops, errors or a queue that fails to drain after recovery.
 
 MirsOx continues inspecting requests. Dashboard totals and alerts cover received records only. Audit writes around Redis changes record both intent and completion, which can differ if a dependency fails.

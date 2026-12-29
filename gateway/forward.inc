@@ -42,6 +42,7 @@ proxy_set_header X-Route "";
 proxy_set_header X-Generation "";
 proxy_set_header X-Decision "";
 auth_request_set $risk $upstream_http_x_risk;
+auth_request_set $policy_revision $upstream_http_x_waf_revision;
 auth_request_set $waf_ticket $upstream_http_x_waf_ticket;
 proxy_set_header Cookie $origin_cookie;
 proxy_set_header X-Waf-Ticket "";

@@ -17,6 +17,7 @@ pub fn manifest(generation: &str, nginx: &str, sites: Vec<Value>) -> Value {
         "listeners": [
             {"bind":"8443", "class":"default_reject", "owner":"gateway", "action":"reject_handshake_or_421"},
             {"bind":"127.0.0.1:8090", "match":"= /ready", "class":"health", "owner":"agent", "action":"check_generation"},
+            {"bind":"127.0.0.1:8090", "match":"= /status", "class":"health", "owner":"gateway", "action":"request_counter"},
             {"bind":"127.0.0.1:8090", "match":"/", "class":"local_reject", "owner":"gateway", "action":"404"}
         ],
         "per_site": [

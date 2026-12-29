@@ -8,6 +8,7 @@ mod operations;
 mod policies;
 mod reports;
 mod resources;
+mod warnings;
 
 use axum::{
     Json, Router,
@@ -46,6 +47,7 @@ struct Services {
     intel: reqwest::Client,
     report_hook: Option<monitoring::Hook>,
     resources: resources::Monitor,
+    warnings: tokio::sync::watch::Receiver<Vec<warnings::Warning>>,
     streams: monitoring::Streams,
     publication: Mutex<()>,
     republish: Notify,
@@ -325,12 +327,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sessions = connect(accounts, SESSIONS)?;
     let cache = mirsox_agent::cache("control")?
         .get_connection_manager_with_config(
-            redis::aio::ConnectionManagerConfig::new()
-                .set_response_timeout(Duration::from_secs(1))
-                .set_connection_timeout(Duration::from_secs(1)),
+            mirsox_agent::reconnecting().set_response_timeout(Duration::from_secs(1)),
         )
         .await?;
+    let (warnings, active) = tokio::sync::watch::channel(Vec::new());
     let app = App(Arc::new(Services {
+        warnings: active,
         intel: reqwest::Client::builder()
             .unix_socket("/run/intel/lookup.sock")
             .no_proxy()
@@ -338,7 +340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .timeout(Duration::from_secs(1))
             .build()?,
         report_hook: monitoring::webhook("WAF_REPORT_WEBHOOK")?,
-        resources: resources::Monitor::start(),
+        resources: resources::Monitor::start()?,
         streams: monitoring::streams(&config),
         config,
         pool,
@@ -353,9 +355,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         republish: Notify::new(),
         tracking: Mutex::default(),
     }));
-    policies::sync(&app)
-        .await
-        .map_err(|_| "Cannot publish initial policies")?;
+    warnings::start(app.clone(), warnings)?;
+    // Keep running without a database, so that its absence can be reported.
+    while policies::sync(&app).await.is_err() {
+        eprintln!("Cannot publish initial policies");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
     tokio::spawn(policies::repair(app.clone()));
     bans::migrate(&app).await?;
     if let Some(site) = app.0.config.sites.first() {

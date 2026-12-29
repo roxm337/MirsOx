@@ -131,10 +131,10 @@ fn attributed(
 
 async fn decide(
     app: &App,
+    snapshot: &Snapshot,
     headers: HeaderMap,
-    redis_elapsed: &mut Option<Duration>,
+    calls: &mut gate::Calls,
 ) -> Option<Response> {
-    let snapshot = app.policy.borrow().clone();
     if header(&headers, "x-generation")? != snapshot.generation {
         return None;
     }
@@ -254,20 +254,22 @@ async fn decide(
     let outcome: redis::RedisResult<(i64, i32, i32)> = async {
         if active {
             // The score needs the recent CRS signal before the quota script can run.
-            let (ban, recent): Guard = guard.query_async(&mut db).await?;
+            let (ban, recent): Guard = calls.cache.time(guard.query_async(&mut db)).await?;
             if ban.is_some() {
                 return Ok(BANNED);
             }
             quota.arg(u8::from(recent.is_some()));
-            return quota.invoke_async(&mut limits).await;
+            return calls.limits.time(quota.invoke_async(&mut limits)).await;
         }
         // Ask both stores at once, so the ban check adds no waiting time.
-        let ((ban, _), usage): (Guard, _) =
-            tokio::try_join!(guard.query_async(&mut db), quota.invoke_async(&mut limits))?;
+        let ((ban, _), usage): (Guard, _) = tokio::try_join!(
+            calls.cache.time(guard.query_async(&mut db)),
+            calls.limits.time(quota.invoke_async(&mut limits))
+        )?;
         Ok(if ban.is_some() { BANNED } else { usage })
     }
     .await;
-    *redis_elapsed = Some(start.elapsed());
+    calls.total = Some(start.elapsed());
     let (result, score, flags): (i64, i32, i32) = match outcome {
         Ok(outcome) => outcome,
         Err(_) => return Some(unavailable("redis-error")),
@@ -318,14 +320,21 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     let _slot = match app.gate.enter().await {
         Ok(slot) => slot,
         Err(cause) => {
-            app.gate.record(start, None, None, Some(cause));
+            app.gate
+                .record(start, None, &gate::Calls::default(), Some(cause));
             return unavailable(cause);
         }
     };
     let entered = Instant::now();
-    let mut redis = None;
+    let mut calls = gate::Calls::default();
     let budget = Duration::from_millis(300).saturating_sub(start.elapsed());
-    let mut response = match timeout(budget, decide(&app, headers, &mut redis)).await {
+    let snapshot = app.policy.borrow().clone();
+    // Name the revision that this very check uses, even if another one loads meanwhile.
+    let revision = header(&headers, "x-site")
+        .and_then(|site| snapshot.sites.get(site))
+        .map(|policy| policy.revision);
+    let decision = decide(&app, &snapshot, headers, &mut calls);
+    let mut response = match timeout(budget, decision).await {
         Ok(Some(response)) => response,
         Ok(None) => unavailable("invalid-check"),
         Err(_) => unavailable("agent-timeout"),
@@ -333,13 +342,17 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     app.gate.record(
         start,
         Some(entered),
-        redis,
+        &calls,
         header(response.headers(), "x-waf-failure"),
     );
-    response.headers_mut().insert(
+    let metadata = response.headers_mut();
+    metadata.insert(
         "x-waf-check-us",
         (start.elapsed().as_micros() as u64).into(),
     );
+    if let Some(revision) = revision {
+        metadata.insert("x-waf-revision", revision.into());
+    }
     response
 }
 
@@ -425,9 +438,11 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         key: Arc::new(challenge::Key::new()?),
         geo: mirsox_agent::geo::Geo::watch(false)?,
         db: mirsox_agent::cache("agent")?
-            .get_connection_manager()
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
             .await?,
-        limits: mirsox_agent::limits()?.get_connection_manager().await?,
+        limits: mirsox_agent::limits()?
+            .get_connection_manager_with_config(mirsox_agent::reconnecting())
+            .await?,
         policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
             let next = read_policy(file)?;
             if next.generation == current.generation
@@ -473,6 +488,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         .with_state(app.clone());
     let router = Router::new()
         .route("/ready", get(ready))
+        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/internal/v1/verify", post(challenge::verify))
         .route("/internal/v1/check", post(check))
         .with_state(app);

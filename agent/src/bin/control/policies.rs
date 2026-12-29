@@ -35,7 +35,7 @@ pub async fn get_site(State(app): State<App>, Path(id): Path<String>) -> Api {
         .await;
     let (agent_revision, active_bans) = stats.unwrap_or_default();
     Ok(Json(
-        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans}),
+        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans}),
     ))
 }
 

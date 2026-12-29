@@ -8,14 +8,28 @@ upstream waf_checks {
 server_tokens off;
 log_format decisions escape=json '{"site":"$server_name","id":"$request_id","status":$status,"reason":"$decision","duration":$request_time}';
 access_log /dev/stdout decisions;
+# A visitor chooses the length of the method. An oversized record would be lost.
+map $request_method $known_method {
+    default OTHER;
+    "~^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$" $request_method;
+}
+# Fallbacks for a gateway that restarts between updating the files and redeploying. The
+# rendered site configuration replaces the first, engine.envsh fills in the second.
+map "" $waf_generation {
+    default "";
+}
+map "" $waf_engine {
+    default "";
+}
 # Separate private socket. Never send request targets, headers, or payloads.
-log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$request_method","route":"$route_id","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec}';
-log_format readiness '{"ready":$status}';
+log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$known_method","route":"$route_id","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec,"revision":"$policy_revision","generation":"$waf_generation","engine":"${WAF_ENGINE}"}';
+log_format verification escape=json '{"site":"$server_name","id":"$request_id"}';
+log_format readiness escape=json '{"ready":$status,"requests":"$arg_requests","epoch":"$arg_epoch"}';
 access_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=edge event;
-# Connector warnings include matched data. Send only to the private, in-memory
-# decoder. Keep the existing critical stderr threshold.
+# Request errors include the client address, the full URL and matched data. Send them only
+# to the private, in-memory decoder, which prints serious errors without those details.
+# Startup and worker process errors have no request and still go to the container log.
 error_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=crs info;
-error_log /dev/stderr crit;
 client_max_body_size 1m;
 client_header_timeout 10s;
 send_timeout 30s;

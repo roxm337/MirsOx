@@ -16,6 +16,7 @@ pub struct Availability {
 }
 
 type Database = Reader<Vec<u8>>;
+#[derive(Default)]
 pub struct Geo {
     country: Option<Database>,
     asn: Option<Database>,

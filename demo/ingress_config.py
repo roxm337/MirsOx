@@ -259,7 +259,11 @@ class Comparison:
             answer = last("return", server) == ["421"] and not every(server, "if")
             self.check("gateway", bind, "default_answer", answer)
         for match, entry, place in self.places("gateway", server, declared):
-            if entry["class"] == "health":
+            if entry["action"] == "request_counter":
+                counts = every(place, "stub_status") and not self.passes(place)
+                served = bool(counts) and not self.local(place)
+                self.check("gateway", match, "health_target", served)
+            elif entry["class"] == "health":
                 target = last("proxy_pass", place) == [AGENT + "/ready"]
                 self.check("gateway", match, "health_target", target)
                 self.generation("gateway", match, place)

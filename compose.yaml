@@ -1,6 +1,12 @@
 name: mirsox
 
+# Docker keeps logs without a limit by default. The gateway writes a line per request.
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
 x-runtime: &runtime
+  logging: *logging
   image: mirsox-agent:dev
   pull_policy: never
   user: "10001:10001"
@@ -8,6 +14,7 @@ x-runtime: &runtime
 
 services:
   db:
+    logging: *logging
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
@@ -23,6 +30,7 @@ services:
       retries: 30
 
   cache:
+    logging: *logging
     image: redis:7-alpine
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/redis_acl, --appendonly, "yes", --maxmemory, 128mb, --maxmemory-policy, noeviction]
@@ -38,6 +46,7 @@ services:
   # Per-visitor quota records only. When full, it drops the least recently used
   # clients instead of growing. Bans and challenge tickets stay in the cache service.
   limits:
+    logging: *logging
     image: redis:7-alpine
     restart: unless-stopped
     command: [redis-server, --aclfile, /run/secrets/limits_acl, --save, "", --appendonly, "no", --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
@@ -86,6 +95,12 @@ services:
       - event_buffer:/buffer
       - ./geoip:/geoip:ro
       - geo_cache:/geo-cache:ro
+    healthcheck:
+      test: [CMD, healthcheck, collector]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
 
   control:
     <<: *runtime
@@ -112,11 +127,18 @@ services:
       WAF_DBIP_UPDATES: ${WAF_DBIP_UPDATES:-1}
       WAF_FEEDS: ${WAF_FEEDS:-1}
       WAF_DISABLED_FEEDS: "${WAF_DISABLED_FEEDS:-}"
-    secrets: [admin_token, viewer_token, db_control, redis_control, policy_signing]
+    secrets: [admin_token, viewer_token, db_control, redis_control, redis_metrics, policy_signing]
     networks: [management, storage, enforcement]
     ports: ["127.0.0.1:${WAF_ADMIN_PORT:-18090}:8000"]
+    healthcheck:
+      test: [CMD, healthcheck, control]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
 
   agent:
+    logging: *logging
     secrets: [redis_agent, redis_limits, policy_verify]
     environment:
       WAF_CHECK_LIMIT: "${WAF_CHECK_LIMIT:-256}"
@@ -138,11 +160,14 @@ services:
     networks: [enforcement]
     read_only: true
     healthcheck:
-      test: [CMD-SHELL, "test -S /run/waf/agent.sock"]
+      test: [CMD, healthcheck, agent]
       interval: 2s
       retries: 20
 
   gateway:
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "10"}
     image: owasp/modsecurity-crs:4.25-nginx-202612220412-lts
     restart: unless-stopped
     depends_on:
@@ -152,7 +177,11 @@ services:
     networks: [edge, catalog, forum]
     ports: ["127.0.0.1:${WAF_TLS_PORT:-18443}:8443"]
     environment:
+      # engine.envsh replaces this with the versions installed in the image.
+      WAF_ENGINE: unknown
       ACCESSLOG: /dev/null
+      # The image adds its own error log, which would print client addresses and URLs.
+      ERRORLOG: /dev/null
       MODSEC_RULE_ENGINE: "On"
       MODSEC_AUDIT_ENGINE: "Off"
       MODSEC_AUDIT_LOG: /dev/null
@@ -163,7 +192,7 @@ services:
       SERVER_TOKENS: "off"
       LOGLEVEL: crit
     healthcheck:
-      test: [CMD, curl, -fsS, --max-time, "1", http://127.0.0.1:8090/ready]
+      test: [CMD, sh, /etc/waf/ready.sh]
       interval: 5s
       start_period: 10s
       timeout: 2s
@@ -171,6 +200,7 @@ services:
     volumes:
       - ./gateway/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
       - ./gateway:/etc/waf:ro
+      - ./gateway/engine.envsh:/docker-entrypoint.d/05-engine.envsh:ro
       - ./.runtime/certs:/certs:ro
       - telemetry:/telemetry:ro
       - rendered:/rendered:ro

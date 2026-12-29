@@ -26,7 +26,7 @@ A missing, unknown or expired token gets a 401. Every route except /metrics trea
 | GET /v1/sites | Any role | Hosts and routes of the sites you can access |
 | GET /v1/feeds | Any role | Inspect source URLs, refresh schedules, range counts, expiry and agent confirmation |
 | GET /v1/databases | Any role on every site | Agent database availability, DB-IP source flags, build timestamps and update setting |
-| GET /v1/resources | Any role on every site | Installation-wide resource snapshot and dependency probes |
+| GET /v1/resources | Any role on every site | Installation-wide resource snapshot and dependency probes. `cache` and `limits` describe the two Redis servers, `buffer` the event buffer, `collection` the event coverage with its gaps, and `warnings` the active warnings. |
 | GET /metrics | Any role on every site, or the metrics credential | Prometheus text exposition with fixed service labels |
 | GET /v1/access | Operator on every site | [Account activity](accounts.md#account-activity), newest first. Use `before` with a `seq` value for older entries. |
 
@@ -36,12 +36,12 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 
 | Method and path | Who | Purpose |
 | --- | --- | --- |
-| GET /v1/sites/{id} | Viewer | Read current policy, desired revision and agent heartbeat |
+| GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat |
 | PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs. |
 | GET /revisions | Viewer | List the last 50 revision numbers and publication times |
 | GET /revisions/{revision} | Viewer | Read a previous policy for comparison or restoration |
 | PUT /profile | Operator | Set the display `name` and `team`. Send the current profile `revision`. Conflicting edits return 409. |
-| GET /overview | Viewer | Traffic aggregates for `window=15m`, `1h`, `24h` or `7d`. Use `compact=true` for status only. |
+| GET /overview | Viewer | Traffic aggregates for `window=15m`, `1h`, `24h` or `7d`. Use `compact=true` for status only. `gaps` lists periods with missing events as Unix seconds with a cause. |
 | GET /live | Viewer | Server-sent events with rolling ten-second totals and latest alert timestamps |
 | GET /live-snapshot | Viewer | One sample in the same format as a live update |
 | GET /geography | Viewer | Denials by country for the selected overview window |
@@ -52,7 +52,7 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 | GET /bots | Viewer | Crawler counts for the selected overview window |
 | GET /clients/{reference} | Viewer | Seven-day activity for a 20-character client reference. Recent IP details require operator access. |
 | POST /lookup | Operator | Submit `{"address":"192.0.2.1"}` for current local intelligence and a recent client reference when available |
-| GET /events | Viewer | Filter denied requests by `country` (two uppercase letters or `unknown`). Other filters include `crawler` (source ID, `all`, `listed` or `unlisted`), `window`, `action`, `route`, `reason`, `q`, `min_ms`, `bucket_end`, `limit` and `before`. Use `action=denied` for blocked and rate-limited traffic. Set `bucket_end` to an inclusive Unix timestamp in milliseconds to retrieve one interval of length `window / 60` ending at that time. Exact client addresses require operator access. |
+| GET /events | Viewer | Filter denied requests by `country` (two uppercase letters or `unknown`). Other filters include `crawler` (source ID, `all`, `listed` or `unlisted`), `window`, `action`, `route`, `reason`, `q`, `min_ms`, `bucket_end`, `limit` and `before`. Use `action=denied` for blocked and rate-limited traffic. Set `bucket_end` to an inclusive Unix timestamp in milliseconds to retrieve one interval of length `window / 60` ending at that time. Each event includes `revision`, `generation` and `engine`. They are null when unknown, and `revision` is also null when the request was refused before the policy check. Exact client addresses require operator access. |
 | GET /incidents | Viewer | List active investigations or use `resolved=true` |
 | PUT /incidents/{request_id} | Operator | Set `state` to `open`, `reviewing` or `resolved` and supply `note` and `expected_revision` |
 | GET /thresholds | Viewer | Inspect the `denied` and `errors` thresholds |

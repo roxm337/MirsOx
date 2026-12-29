@@ -39,6 +39,7 @@ impl Filters {
 
 pub async fn overview(
     State(app): State<App>,
+    Extension(user): Extension<accounts::Identity>,
     Path(id): Path<String>,
     Query(f): Query<Filters>,
 ) -> Api {
@@ -99,6 +100,11 @@ pub async fn overview(
         result["reasons"] = reasons;
     }
     tx.commit().await?;
+    result["gaps"] = resources::gaps(&id, seconds).await;
+    // Warnings describe the whole deployment, like the resources page.
+    if user.all_sites(&app) {
+        result["warnings"] = json!(*app.0.warnings.borrow());
+    }
     Ok(Json(result))
 }
 
@@ -187,7 +193,7 @@ pub async fn cases(
 ) -> Api {
     app.site(&id)?;
     app.list("SELECT row_to_json(c) FROM (SELECT i.request_id,i.updated,i.note,i.state,i.revision AS incident_revision,e.at,e.action,e.reason,e.route,
-        e.client,e.status,e.method,e.ms,e.crs,e.rule_id,e.bot_source,e.risk FROM investigations i LEFT JOIN traffic e ON i.site=e.site AND i.request_id=e.request_id
+        e.client,e.status,e.method,e.ms,e.crs,e.rule_id,e.bot_source,e.risk,e.revision,e.generation,e.engine FROM investigations i LEFT JOIN traffic e ON i.site=e.site AND i.request_id=e.request_id
         WHERE i.site=$1 AND (i.state='resolved')=$2 ORDER BY i.updated DESC,i.request_id LIMIT 51 OFFSET $3) c",
         &[&id,&f.resolved,&i64::from(f.offset)]).await
 }

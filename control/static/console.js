@@ -288,7 +288,8 @@ function crsEvidence(e) {
         '<p class="muted">For this client and site, ending at this request.</p>';
   return `<section class="crsEvidence">
     <h3>OWASP CRS evidence</h3>
-    ${pair("Inbound anomaly score", score)}
+    ${e.crs.response ? "<p>The application answered, and CRS stopped the response. The visitor may have received part of it. This does not count toward automatic bans.</p>" : ""}
+    ${pair(e.crs.response ? "Outbound anomaly score" : "Inbound anomaly score", score)}
     ${pair("Blocking rule", blocking_rule)}
     ${strikes}
     ${
@@ -366,6 +367,7 @@ async function investigate(reference) {
     "Client activity",
     `<div class="stack">
  <div><h3>${h(site.host)} · Last 7 days</h3>
+ ${c.cutoff ? `<p>Storage limit reached. Records through ${stamp(c.cutoff)} were discarded.</p>` : ""}
  ${pair("Client reference", reference)}${pair("Retained requests", num(c.total))}${pair("Denied", num(c.denied))}
  ${pair("Confirmed CRS blocks", num(c.crs))}${pair("Active incidents", num(c.incidents))}
  ${pair("First seen", stamp(c.first))}${pair("Last seen", stamp(c.last))}</div>
@@ -383,6 +385,17 @@ async function investigate(reference) {
   );
 }
 
+function decidedBy(e) {
+  const current = e.generation === snapshot?.generation;
+  return `<section class="crsEvidence"><h3>Decided by</h3>
+    ${
+      e.revision
+        ? `<div class="row"><span class="muted">Policy revision</span><button class="link" data-version="${h(e.revision)}">Revision ${h(e.revision)}${snapshot && e.revision === snapshot.revision ? " · current" : ""}</button></div>`
+        : pair("Policy revision", e.generation ? "None · no policy check was completed" : "Unknown")
+    }
+    ${pair("Configuration", e.generation ? e.generation + (current ? " · current" : " · earlier") : "Unknown")}
+    ${pair("Gateway engine", e.engine || "Unknown")}</section>`;
+}
 function inspect(e) {
   const actions = `<div class="cluster actions">
  ${e.client ? `<button data-investigate="${h(e.client)}">Investigate client</button><button data-client="${h(e.client)}">Related requests</button>` : ""}
@@ -393,7 +406,7 @@ function inspect(e) {
  ${
    e.at
      ? `<div class="bar">${badge(e.action)}<span>${stamp(e.at)}</span></div>
- <div>${pair("Site", site.host)}${pair("Route", e.method + " " + routeName(e.route))}${pair("Reason", reasons[e.reason])}${e.rule_id ? pair("Firewall rule", e.rule_id) : ""}${e.bot_source ? pair("Published crawler IP list", e.bot_source) : e.reason === "bots" ? pair("Crawler IP list", "No confirmed match") : ""}${e.country ? pair("Recorded country", countryName(e.country)) : ""}${pair("HTTP status", e.status)}${pair("Duration", e.ms + " ms")}${pair("Client reference", e.client)}${e.address ? pair("Peer IP", e.address) : ""}${pair("Request ID", e.request_id)}</div>${riskEvidence(e)}${crsEvidence(e)}${actions}`
+ <div>${pair("Site", site.host)}${pair("Route", e.method + " " + routeName(e.route))}${pair("Reason", reasons[e.reason])}${e.rule_id ? pair("Firewall rule", e.rule_id) : ""}${e.bot_source ? pair("Published crawler IP list", e.bot_source) : e.reason === "bots" ? pair("Crawler IP list", "No confirmed match") : ""}${e.country ? pair("Recorded country", countryName(e.country)) : ""}${pair("HTTP status", e.status)}${pair("Duration", e.ms + " ms")}${pair("Client reference", e.client)}${e.address ? pair("Peer IP", e.address) : ""}${pair("Request ID", e.request_id)}</div>${decidedBy(e)}${riskEvidence(e)}${crsEvidence(e)}${actions}`
      : pair("Expired request", e.request_id)
  }
  ${operator ? incidentForm(e) : e.state ? `<p>${h(e.note)}</p>` : ""}</div>`,
@@ -539,6 +552,85 @@ function feedList(data) {
     ${table(["Source", "Agent status", "Ranges", "Last verified", "Next check", "Site policy"], rows)}</section>
     <p>Active sources are confirmed by the agent. Cached sources still apply while the download retries. Counts can overlap. A site policy can observe or ignore matches even when the source is active.</p>`;
 }
+const causes = {
+  not_received: "Never reached the collector",
+  unverified: "Collector and gateway were both away",
+  buffer_full: "Event buffer full",
+  disk_error: "Event buffer disk error",
+  expired: "Waited over seven days",
+  unreadable: "Damaged buffer file",
+  refused: "Refused by PostgreSQL",
+};
+const period = (gap) =>
+  gap.from === gap.to
+    ? stamp(gap.from * 1000)
+    : stamp(gap.from * 1000) + " – " + stamp(gap.to * 1000);
+function gapNotice(gaps) {
+  if (!gaps?.length) return "";
+  const shown = gaps.slice(-2).map((g) => period(g) + " (" + causes[g.cause].toLowerCase() + ")");
+  const certain = gaps.some((g) => g.cause !== "unverified");
+  return (
+    `Some requests in this period ${certain ? "were not" : "may not have been"} recorded: ` +
+    shown.join(", ") +
+    (gaps.length > 2 ? " and " + (gaps.length - 2) + " earlier" : "") +
+    "."
+  );
+}
+function warningList(warnings) {
+  if (!warnings?.length) return "";
+  return `<section class="card settings"><div class="bar"><h2>Active warnings</h2>${badge("warning", num(warnings.length))}</div>
+  ${warnings.map((w) => `<div class="row"><div>${h(w.summary)}<small>Since ${stamp(w.since * 1000)}</small></div></div>`).join("")}</section>`;
+}
+function coveragePanel(c) {
+  if (!c)
+    return `<section class="card settings">${heading("Event coverage", "No recent sample from the collector.")}</section>`;
+  const { requests, received, missing } = c.coverage;
+  const share = requests ? 100 * (1 - missing / Math.max(requests, missing)) : null;
+  // Never round a loss up to a perfect score.
+  const percent =
+    share == null
+      ? "No requests yet"
+      : missing
+        ? Math.min(share, 99.99).toFixed(2) + "%"
+        : "100%";
+  const d = c.discarded;
+  return `<section class="card settings resourcePanel"><div class="bar"><h2>Event coverage</h2>${badge(missing ? "warning" : requests ? "ok" : "off", percent)}</div>
+  <p>All sites. nginx counts finished requests in memory, apart from the event records, so a lost record still shows here. Totals grow for as long as the event buffer volume exists.</p>
+  <div class="pair">
+    <div><h3>Requests</h3>
+    ${pair("Counted by the gateway", num(requests))}
+    ${pair("Records received", num(received))}
+    ${pair("Never recorded", num(missing))}</div>
+    <div><h3>Received and not stored</h3>
+    ${pair("Too large", num(d.oversized))}
+    ${pair("Malformed", num(d.malformed))}
+    ${pair("Unknown site", num(d.unknown_site))}
+    ${pair("Duplicates ignored", num(d.duplicate))}</div>
+  </div>
+  <div class="pair">
+    <div><h3>CRS evidence</h3>
+    ${pair("Blocks stored without a rule", num(c.evidence_missing))}
+    ${pair("Dropped, table full", num(c.evidence_dropped))}</div>
+    <div><h3>Gateway</h3>
+    ${pair("Serious nginx errors", num(c.gateway_errors))}
+    <small>The collector log describes them without addresses or URLs.</small></div>
+  </div>
+  <h3>Periods with missing events</h3>
+  ${
+    c.gaps.length
+      ? table(
+          ["Period", "Cause", "Events", "Sites"],
+          c.gaps
+            .toReversed()
+            .slice(0, 20)
+            .map(
+              (g) =>
+                `<tr><td>${period(g)}</td><td>${h(causes[g.cause])}</td><td>${g.events ? num(g.events) : "Unknown"}</td><td>${h(g.sites.join(", ") || "Any")}</td></tr>`,
+            ),
+        )
+      : "<p>None in the last seven days.</p>"
+  }</section>`;
+}
 function enforcementPanel(resources) {
   const e = resources.agent?.enforcement;
   const g = resources.collector?.gateway;
@@ -562,7 +654,9 @@ function enforcementPanel(resources) {
     ${pair("Waiting checks", e ? capacity(e.queued, e.queue_limit) : "—")}
     ${pair("Admission wait", mean(e?.wait))}
     ${pair("Execution including Redis", mean(e?.execution))}
-    ${pair("Redis quota call", mean(e?.redis))}</div>
+    ${pair("Redis calls together", mean(e?.redis))}
+    ${pair("Ban store call", mean(e?.cache))}
+    ${pair("Quota store call", mean(e?.limits))}</div>
     <div><h3>Gateway</h3>
     ${pair("Request duration", mean(g?.request))}
     ${pair("Authorization round trip", mean(g?.authorization))}
@@ -576,7 +670,8 @@ function enforcementPanel(resources) {
     ${pair("Queue full", num(e?.full))}
     ${pair("Queue deadline", num(e?.queue_timeouts))}
     ${pair("Decision deadline", num(e?.timeouts))}
-    ${pair("Redis errors", num(e?.redis_errors))}
+    ${pair("Ban store errors", num(e?.cache_errors))}
+    ${pair("Quota store errors", num(e?.limits_errors))}
     ${pair("Invalid checks", num(e?.invalid))}</div>
     <div><h3>Gateway check failures</h3>
     ${pair("Timeouts · 504", num(g?.timeouts))}
@@ -585,6 +680,12 @@ function enforcementPanel(resources) {
   </div></section>`;
 }
 
+function age(seconds) {
+  if (seconds == null) return "—";
+  if (seconds < 120) return num(seconds) + " s";
+  if (seconds < 7200) return num(Math.round(seconds / 60)) + " min";
+  return (seconds / 3600).toFixed(1) + " h";
+}
 function resourcePanel(r) {
   if (session.all_sites === false) return empty("health", "Deployment metrics require access to all sites.");
   if (!r) return empty("health", "Resource samples unavailable.");
@@ -601,7 +702,12 @@ function resourcePanel(r) {
     limit && n != null
       ? `<meter min="0" max="${limit}" value="${n}" aria-label="Memory usage"></meter>${mib(n)} / ${mib(limit)}`
       : mib(n);
-  return `<section class="card settings resourcePanel">
+  const store = (name, s, note) =>
+    `<div><div class="bar"><h3>${name}</h3>${badge(s ? "ok" : "warning", duration(s?.seconds))}</div>
+ <small>${note}</small><div>${usage(s?.bytes, s?.limit)} memory</div>
+ <div>${num(s?.evicted)} evictions · Running since ${stamp(s?.started && s.started * 1000)}</div></div>`;
+  const b = r.buffer;
+  return `${warningList(r.warnings)}<section class="card settings resourcePanel">
  <div class="bar"><h2>Resource usage</h2><small>All sites · ${stamp(r.measured * 1000)}</small></div>
  <p>Container totals include all sites. CPU at 100% uses one core. A dash indicates a missing sample.</p>
  <div class="resourceGrid">${rows
@@ -611,16 +717,17 @@ function resourcePanel(r) {
    )
    .join("")}</div>
  <div class="pair dependencies">
- <div><div class="bar"><h3>Redis</h3>${badge(r.redis_seconds == null ? "warning" : "ok", duration(r.redis_seconds))}</div>
- <small>Memory used</small><div>${usage(r.redis_bytes, r.redis_limit)}</div></div>
+ ${store("Ban store", r.cache, "Redis cache. Bans must survive, so it never evicts.")}
+ ${store("Quota store", r.limits, "Redis limits. A restart or eviction resets quotas.")}
  <div><div class="bar"><h3>PostgreSQL</h3>${badge(r.postgres_seconds == null ? "warning" : "ok", duration(r.postgres_seconds))}</div>
  <small>Control service connections</small><div>${num(r.pool_busy)} of ${num(r.pool_max)} busy · ${num(r.pool_waiting)} waiting</div></div>
  </div>
- <div class="bar"><h3>Traffic event buffer</h3>${!r.buffer ? badge("warning", "No recent sample") : r.buffer.pending ? badge("warning", num(r.buffer.pending) + " pending") : badge("ok", "Empty")}</div>
- ${r.buffer ? `<div>${usage(r.buffer.bytes, r.buffer.limit)} on disk</div>
- <div>${num(r.buffer.replayed)} replayed · ${num(r.buffer.dropped)} dropped · ${num(r.buffer.errors)} buffer errors</div>
- <small>Replay omits raw addresses. Counts exclude events lost before collection.</small>` : ""}
- <small>Probe times include connection waits. They measure the control service’s connection to each dependency.</small></section>${enforcementPanel(r)}`;
+ <div class="bar"><h3>Traffic event buffer</h3>${!b ? badge("warning", "No recent sample") : b.pending ? badge("warning", num(b.pending) + " pending") : badge("ok", "Empty")}</div>
+ ${b ? `<div>${usage(b.bytes, b.limit)} on disk · ${num(b.files)} of ${num(b.file_limit)} files</div>
+ ${b.pending ? `<div>Oldest event waiting ${age(Math.max(0, r.measured - b.oldest))} · ${b.seconds_left == null ? "Not filling" : "Full in about " + age(b.seconds_left)}</div>` : ""}
+ <div>${num(b.replayed)} replayed · ${num(b.dropped)} dropped · ${num(b.errors)} buffer errors</div>
+ <small>Replay omits raw addresses.</small>` : ""}
+ <small>Probe times include connection waits. They measure the control service’s connection to each dependency.</small></section>${coveragePanel(r.collection)}${enforcementPanel(r)}`;
 }
 
 function databaseStatus(data) {
@@ -1259,6 +1366,7 @@ function reportView(r) {
  <h2>${h(site.host)} · ${filters.archive ? "Saved report #" + h(filters.archive) : times[reportWindow]}</h2>
  <p>${h(new Date(r.start).toLocaleString())} – ${h(new Date(r.end).toLocaleString())} · ${h(Intl.DateTimeFormat().resolvedOptions().timeZone)} · Received traffic</p>
  ${r.cutoff ? `<p>Storage limit reached. Records through ${stamp(r.cutoff)} were discarded.</p>` : ""}
+ ${r.gaps?.length ? `<p>${h(gapNotice(r.gaps))} Totals are incomplete.</p>` : ""}
  ${r.metered < r.total ? "<p>Outbound volume covers only requests with byte counts.</p>" : ""}
  </section><div class="pair">${panel("Summary", "Traffic summary")}${panel("Actions", "Request outcomes")}</div>
  <div class="pair">${panel("Denials", "Reasons for denial")}${panel("CRS categories", "First matched CRS category per block")}</div>
@@ -1286,6 +1394,8 @@ function downloadReport() {
       "IP Geolocation by DB-IP",
       "https://db-ip.com/ (CC BY 4.0)",
     ]);
+  for (const gap of r.gaps || [])
+    rows.push(["Not recorded", causes[gap.cause], period(gap)]);
   for (const route of r.routes || [])
     for (const key of ["requests", "denied", "errors"])
       rows.push(["Route " + key, routeName(route.route), route[key]]);
@@ -1428,6 +1538,11 @@ async function refresh(background = false) {
           stamp(o.cutoff) +
           ".",
       );
+    if (["overview", "events", "bots", "geography"].includes(page) && o.gaps?.length)
+      problems.push(gapNotice(o.gaps));
+    if (page !== "health")
+      for (const w of o.warnings || [])
+        if (!w.condition.startsWith("events_")) problems.push(w.summary);
     if (!o.health?.collecting)
       problems.push(
         "Event collection is delayed. Traffic totals may be incomplete.",
@@ -1510,7 +1625,14 @@ async function refresh(background = false) {
         "health",
         "No data available. Use Refresh to try again.",
       );
-    notice(err.message + " Refresh to retry. Displayed data may be stale.");
+    // These checks do not use PostgreSQL, so they can explain the failure.
+    const { warnings = [] } =
+      session?.all_sites === false ? {} : await api("resources").catch(() => ({}));
+    if (id !== serial) return;
+    notice(
+      [err.message, ...warnings.map((w) => w.summary)].join(" ") +
+        " Refresh to retry. Displayed data may be stale.",
+    );
   } finally {
     if (id === serial) loading = false;
   }
@@ -1533,6 +1655,8 @@ async function exportEvents() {
     "reason",
     "status",
     "ms",
+    "revision",
+    "generation",
   ];
   if (site.geo?.dbip_country) {
     keys.push("country_source");
