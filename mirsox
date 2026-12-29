@@ -2,13 +2,17 @@
 """Set up and run MirsOx in production. Start with: ./mirsox init"""
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -23,13 +27,15 @@ ROOT = Path(__file__).resolve().parent
 RUNTIME, CONFIG = ROOT / ".runtime", ROOT / "config"
 ENV, SITES, OWN = ROOT / ".env", CONFIG / "sites.toml", CONFIG / "compose.yaml"
 CERTS = RUNTIME / "certs"
-# The configuration that runs now, and the one before it.
-APPLIED, PREVIOUS = RUNTIME / "applied", RUNTIME / "previous"
+# Copies of configurations that worked, and which one runs now. STATE changes in one step.
+HISTORY, STATE = RUNTIME / "history", RUNTIME / "state.json"
 KEPT = {"sites.toml": SITES, "compose.yaml": OWN, "env": ENV}
 FILES = "compose.yaml:deploy/production.yaml:config/compose.yaml"
 SERVICES = ("bootstrap", "agent", "control", "collector", "gateway")
 MINIMUM = (2, 24, 4)
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+# A port, or an address of this server and a port
+LISTEN = re.compile(r"(?:(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\]):)?(\d{1,5})")
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 DAY = 86400
 
@@ -38,14 +44,22 @@ class Problem(Exception):
     """Something the operator can fix. Shown without a traceback."""
 
 
+class Offline(Problem):
+    """The services were restarted, and the new configuration does not work."""
+
+
 def run(*command, check=True, text=True, **options):
     options.setdefault("stdout", subprocess.PIPE)
-    options.setdefault("stderr", subprocess.STDOUT)
-    result = subprocess.run(command, check=False, cwd=ROOT, text=text, **options)
+    options.setdefault("stderr", subprocess.PIPE)
+    try:
+        result = subprocess.run(command, check=False, cwd=ROOT, text=text, **options)
+    except FileNotFoundError:
+        raise Problem(f"{command[0]} is not installed")
     if check and result.returncode:
-        raise Problem(
-            f"{' '.join(command[:4])} failed\n{(result.stdout or '').strip()}"
+        reason = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part
         )
+        raise Problem(f"{' '.join(command[:4])} failed\n{reason}")
     return result
 
 
@@ -62,7 +76,10 @@ def settings():
         for line in ENV.read_text().splitlines():
             name, sign, value = line.partition("=")
             if sign and not name.lstrip().startswith("#"):
-                found[name.strip()] = value.strip().strip("\"'")
+                value = value.strip()
+                if value[:1] not in ("'", '"'):
+                    value = value.partition(" #")[0].strip()
+                found[name.strip()] = value.strip("\"'")
     return found
 
 
@@ -74,28 +91,48 @@ def setting(name, default=""):
 def save_settings(**values):
     lines = ENV.read_text().splitlines() if ENV.exists() else []
     for name, value in values.items():
+        if not value.isprintable():
+            raise Problem(f"Invalid value for {name}")
         lines = [line for line in lines if line.partition("=")[0].strip() != name]
         lines.append(f"{name}={value}")
     replace(ENV, "\n".join(lines) + "\n", 0o600)
 
 
+def own(path):
+    """Under sudo, files belong to whoever owns the folder around them."""
+    if os.geteuid() == 0:
+        around = path.parent.stat()
+        os.chown(path, around.st_uid, around.st_gid)
+
+
+def folder(path, mode):
+    if not path.exists():
+        path.mkdir()
+        own(path)
+    path.chmod(mode)
+
+
 def replace(path, data, mode=0o644):
-    """Write a complete file or nothing. Keep the owner of the folder, also under sudo."""
+    """Write a complete file or nothing."""
     data = data.encode() if isinstance(data, str) else data
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
-        os.fchmod(file.fileno(), mode)
-        if os.geteuid() == 0:
-            owner = path.parent.stat()
-            os.fchown(file.fileno(), owner.st_uid, owner.st_gid)
-    os.replace(file.name, path)
+    # git ignores .env.* as well, in case an interruption leaves a copy behind.
+    file, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(file, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(name, mode)
+        own(Path(name))
+        os.replace(name, path)
+    except BaseException:
+        os.unlink(name)
+        raise
 
 
 def effective():
     """The Compose configuration after all files and settings."""
-    text = compose("config", "--format", "json", stderr=subprocess.PIPE).stdout
+    text = compose("config", "--format", "json").stdout
     return json.loads(text)
 
 
@@ -106,6 +143,114 @@ def image(service):
 def ready():
     if "deploy/production.yaml" not in setting("COMPOSE_FILE"):
         raise Problem("Run ./mirsox init first")
+
+
+@contextlib.contextmanager
+def alone():
+    """One command at a time. A certbot hook waits for a running update."""
+    with (RUNTIME / "lock").open("a") as lock:
+        own(RUNTIME / "lock")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+# What ran before
+
+
+def state():
+    try:
+        return json.loads(STATE.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def remember(**changes):
+    values = {k: v for k, v in {**state(), **changes}.items() if v is not None}
+    replace(STATE, json.dumps(values) + "\n", 0o600)
+
+
+def snapshot():
+    """Copy the present configuration. It exists completely or not at all."""
+    folder(HISTORY, 0o700)
+    number = str(1 + max((int(p.name) for p in HISTORY.glob("[0-9]*")), default=0))
+    draft = Path(tempfile.mkdtemp(dir=HISTORY, prefix="draft-"))
+    own(draft)
+    for name, path in KEPT.items():
+        replace(draft / name, path.read_bytes(), path.stat().st_mode & 0o777)
+    draft.rename(HISTORY / number)
+    return number
+
+
+def differs(number):
+    files = KEPT.items()
+    return any((HISTORY / number / n).read_bytes() != p.read_bytes() for n, p in files)
+
+
+def edited():
+    """Whether the files are not the ones that run now."""
+    running = state().get("applied")
+    return running is None or differs(running)
+
+
+def put_back(number):
+    # If this is interrupted, the next command finishes it.
+    remember(restoring=number)
+    for name, path in KEPT.items():
+        kept = HISTORY / number / name
+        replace(path, kept.read_bytes(), kept.stat().st_mode & 0o777)
+    remember(restoring=None)
+
+
+def put_back_certificates():
+    kept = Path(state()["certificates"])
+    for path in kept.iterdir():
+        # An empty copy stands for a file that did not exist.
+        if data := path.read_bytes():
+            replace(CERTS / path.name, data, 0o444)
+        else:
+            (CERTS / path.name).unlink(missing_ok=True)
+    remember(certificates=None)
+    shutil.rmtree(kept, ignore_errors=True)
+
+
+def unfinished():
+    return state().keys() & {"restoring", "certificates"}
+
+
+def finish():
+    """Complete what an interrupted command left half done."""
+    if number := state().get("restoring"):
+        put_back(number)
+    if state().get("certificates"):
+        put_back_certificates()
+
+
+def set_aside():
+    """Keep the operator's files next to the working ones, to correct them later."""
+    for name, path in KEPT.items():
+        copy = CONFIG / f"{name}.refused"
+        replace(copy, path.read_bytes(), path.stat().st_mode & 0o777)
+
+
+def went_live():
+    known = state()
+    present, previous = known.get("applied"), known.get("previous")
+    if edited():
+        present, previous = snapshot(), present
+    remember(applied=present, previous=previous, stores=stores(), adopted=None)
+    for path in HISTORY.iterdir():
+        if path.name not in (present, previous):
+            shutil.rmtree(path, ignore_errors=True)
+    if known.get("adopted"):
+        project = effective()["name"]
+        run(
+            "docker",
+            "network",
+            "rm",
+            f"{project}_catalog",
+            f"{project}_forum",
+            check=False,
+        )
 
 
 def provision():
@@ -123,6 +268,8 @@ def ask(value, question, valid, hint):
     """Use the option, or ask for it on a terminal. Scripts never wait for an answer."""
     while True:
         if value is None:
+            if not sys.stdin.isatty():
+                raise Problem(f"Missing option. {question.rstrip(':')}")
             value = input(question + " ").strip()
         if valid(value):
             return value
@@ -133,6 +280,13 @@ def ask(value, question, valid, hint):
 
 
 ORIGIN = re.compile(r"(https?)://(\[[0-9a-f:]+\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?/?")
+
+
+def numeric(address):
+    try:
+        return bool(ipaddress.ip_address(address))
+    except ValueError:
+        return False
 
 
 def first_site(args):
@@ -155,14 +309,22 @@ def first_site(args):
         "Use an address like https://10.0.0.5:8443",
     )
     scheme, address, port = ORIGIN.fullmatch(origin).groups()
-    lines = [f"[origins.{site}]", f'address = "{address.strip("[]")}"']
+    address = address.strip("[]")
+    name = args.origin_name
+    if scheme == "https" and (name or numeric(address)):
+        # A certificate cannot be compared with an address.
+        name = ask(
+            name,
+            "Name in the certificate of the application, such as shop.example.com:",
+            HOST.fullmatch,
+            "Use a lowercase DNS name for --origin-name",
+        )
+    lines = [f"[origins.{site}]", f'address = "{address}"']
     lines.append(f"port = {int(port or (443 if scheme == 'https' else 80))}")
     if scheme == "http":
         lines.append("tls = false")
-    elif args.origin_name:
-        if not HOST.fullmatch(args.origin_name):
-            raise Problem("Use a lowercase DNS name for --origin-name")
-        lines.append(f'tls_name = "{args.origin_name}"')
+    elif name:
+        lines.append(f'tls_name = "{name}"')
     if args.origin_ca:
         if scheme == "http":
             raise Problem("--origin-ca needs an https origin")
@@ -199,9 +361,11 @@ def own_compose(networks):
         return lines[0] + "\nservices: {}\n"
     lines += ["# The gateway joins the networks of the applications that it protects."]
     lines += ["services:", "  gateway:", "    networks:"]
-    lines += [f"      {name}: {{}}" for name in networks]
+    # The prefix keeps them apart from the private networks of MirsOx itself.
+    lines += [f'      "app-{name}": {{}}' for name in networks]
     lines += ["networks:"]
-    lines += [f"  {name}:\n    external: true\n    name: {name}" for name in networks]
+    for name in networks:
+        lines += [f'  "app-{name}":', "    external: true", f'    name: "{name}"']
     return "\n".join(lines) + "\n"
 
 
@@ -212,13 +376,15 @@ def existing(project):
 
 
 def init(args):
-    if SITES.exists() or "deploy/production.yaml" in setting("COMPOSE_FILE"):
+    if "deploy/production.yaml" in setting("COMPOSE_FILE"):
         raise Problem("Already set up. Edit config/sites.toml, then run ./mirsox check")
     project = args.project or setting("COMPOSE_PROJECT_NAME", "mirsox")
     if not re.fullmatch("[a-z0-9][a-z0-9_-]*", project):
         raise Problem(
             "Use lowercase letters, digits, hyphens and underscores for --project"
         )
+    for value in filter(None, (args.listen_https, args.listen_http)):
+        listen(value)
     data, keys = existing(project)
     if data and not keys:
         raise Problem(
@@ -236,17 +402,14 @@ def init(args):
         if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
             raise Problem(f"Invalid Docker network name: {name}")
     os.umask(0o077)
-    for folder, mode in (
-        (RUNTIME, 0o700),
-        (CERTS, 0o755),
-        (RUNTIME / "metrics", 0o755),
-        (RUNTIME / "acme", 0o755),
-        (CONFIG, 0o755),
-    ):
-        folder.mkdir(exist_ok=True)
-        folder.chmod(mode)
+    folder(RUNTIME, 0o700)
+    for path in (CERTS, RUNTIME / "metrics", RUNTIME / "acme", CONFIG):
+        folder(path, 0o755)
+    kept = [path for path in (SITES, OWN) if path.exists()]
     if args.adopt:
         sites = Path(args.sites or ROOT / "demo/sites.toml").read_text()
+    elif SITES in kept:
+        sites = ""
     elif args.sites:
         sites = Path(args.sites).read_text()
     elif args.site or args.host or args.origin or sys.stdin.isatty():
@@ -254,27 +417,33 @@ def init(args):
     else:
         sites = (ROOT / "deploy/sites.example.toml").read_text()
     provision()
-    override = ROOT / "compose.override.yaml"
-    if args.adopt and override.exists() and not args.network:
-        # Compose reads this file by itself only without COMPOSE_FILE.
-        replace(OWN, override.read_bytes())
-        print("Copied compose.override.yaml to config/compose.yaml")
-    else:
-        replace(OWN, own_compose(args.network))
-    replace(SITES, sites)
+    # Files that are already there stay, such as after an interruption. .env comes last,
+    # because it marks a complete setup.
+    if OWN not in kept:
+        override = ROOT / "compose.override.yaml"
+        if args.adopt and override.exists() and not args.network:
+            # Compose reads this file by itself only without COMPOSE_FILE.
+            replace(OWN, override.read_bytes(), override.stat().st_mode & 0o777)
+            print("Copied compose.override.yaml to config/compose.yaml")
+        else:
+            replace(OWN, own_compose(args.network))
+    if SITES not in kept:
+        replace(SITES, sites)
     values = {"COMPOSE_FILE": FILES, "WAF_SHARED_TOKENS": "0"}
     if args.project:
         values["COMPOSE_PROJECT_NAME"] = args.project
     for name, value in (
-        ("WAF_TLS_PORT", args.tls_port),
-        ("WAF_HTTP_PORT", args.http_port),
+        ("WAF_LISTEN_HTTPS", args.listen_https),
+        ("WAF_LISTEN_HTTP", args.listen_http),
     ):
         if value:
             values[name] = value
+    if args.adopt:
+        remember(adopted=True)
     save_settings(**values)
-    print(
-        "Wrote config/sites.toml, config/compose.yaml, .env and the secrets in .runtime"
-    )
+    for path in kept:
+        print(f"Kept {path.relative_to(ROOT)}, which was already there")
+    print("Your settings are in config and .env, and the secrets in .runtime")
     if args.adopt:
         print(
             "Shared tokens are off now. Accounts, policies and events stay as they are"
@@ -299,22 +468,39 @@ def openssl(*args, data=None):
     return result.stdout if result.returncode == 0 else None
 
 
+def moment(cert, field):
+    """The start or end of a certificate in seconds."""
+    found = openssl("x509", "-noout", field, data=cert) or b""
+    return ssl.cert_time_to_seconds(found.decode().strip().partition("=")[2])
+
+
 def certificate_problem(host, cert, key, minimum=DAY):
     """Why this pair cannot serve the name, or None."""
     if openssl("x509", "-noout", data=cert) is None:
         return "is not a PEM certificate"
-    # OpenSSL reads the certificates to compare from files only.
-    with tempfile.NamedTemporaryFile() as file:
-        file.write(cert)
-        file.flush()
-        named = openssl("x509", "-in", file.name, "-noout", "-checkhost", host)
-        if b"does match" not in (named or b""):
+    # OpenSSL reads what it compares from files only.
+    with tempfile.TemporaryDirectory(dir=RUNTIME, prefix="check-") as private:
+        chain, secret = Path(private, "chain"), Path(private, "key")
+        chain.write_bytes(cert)
+        secret.write_bytes(key)
+        named = openssl("x509", "-in", str(chain), "-noout", "-checkhost", host)
+        listed = openssl("x509", "-in", str(chain), "-noout", "-text") or b""
+        # Browsers ignore a name that stands only in the old common name field.
+        if b"does match" not in (named or b"") or b"Alternative Name" not in listed:
             return f"is not valid for {host}"
-    if openssl("x509", "-noout", "-checkend", str(minimum), data=cert) is None:
-        return "has expired or ends within a day" if minimum <= DAY else "ends soon"
-    public = openssl("x509", "-pubkey", "-noout", data=cert)
-    if openssl("pkey", "-passin", "pass:", "-pubout", data=key) != public:
-        return "does not match its key"
+        if moment(cert, "-startdate") > time.time():
+            return "is not valid yet"
+        if moment(cert, "-enddate") < time.time() + minimum:
+            return "has expired or ends within a day" if minimum <= DAY else "ends soon"
+        public = openssl("x509", "-pubkey", "-noout", data=cert)
+        if openssl("pkey", "-passin", "pass:", "-pubout", data=key) != public:
+            return "does not match its key"
+        try:
+            # What nginx does when it starts. This also finds weak keys and broken chains.
+            server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server.load_cert_chain(chain, secret, password=str)
+        except (ssl.SSLError, ValueError) as error:
+            return f"cannot be used ({getattr(error, 'reason', None) or error})"
     return None
 
 
@@ -338,17 +524,16 @@ def trusted(cert):
         return openssl("verify", "-untrusted", file.name, file.name) is not None
 
 
-def inventory():
-    """Let bootstrap read the site file, without a network and without writing."""
-    if not re.search(r"^\s*\[\[sites\]\]", SITES.read_text(), re.MULTILINE):
+def inventory(file=SITES):
+    """Let bootstrap read a site file, without a network and without writing."""
+    if not re.search(r"^\s*\[\[sites\]\]", file.read_text(), re.MULTILINE):
         raise Problem(
             "config/sites.toml has no site yet. Remove the comment signs there"
         )
     result = run(
         *("docker", "run", "--rm", "--network", "none", "-w", "/"),
-        *("-v", f"{SITES}:/config/sites.toml:ro", "-v", f"{ROOT / 'geoip'}:/geoip:ro"),
+        *("-v", f"{file}:/config/sites.toml:ro", "-v", f"{ROOT / 'geoip'}:/geoip:ro"),
         *(image("bootstrap"), "bootstrap", "inventory", "/config/sites.toml"),
-        stderr=subprocess.PIPE,
         check=False,
     )
     if result.returncode:
@@ -376,10 +561,21 @@ class Report:
         print(f"  FAIL    {text}")
 
 
-def published(name, default):
-    """Address and port that the gateway should listen on."""
-    address, _, port = setting(name, default).rpartition(":")
-    return address.strip("[]") or "127.0.0.1", int(port)
+def listen(value):
+    """Split a port, or an address and a port."""
+    found = LISTEN.fullmatch(value)
+    if not found or int(found[2]) > 65535:
+        raise Problem(f"Use a port or an address with a port, not {value!r}")
+    return (found[1] or "127.0.0.1").strip("[]"), int(found[2])
+
+
+def own_ports():
+    """Ports that the gateway of this installation holds already."""
+    found = set()
+    for port in ("8080", "8443"):
+        lines = compose("port", "gateway", port, check=False).stdout.splitlines()
+        found |= {int(line.rpartition(":")[2]) for line in lines if ":" in line}
+    return found
 
 
 def check_host(report):
@@ -389,18 +585,23 @@ def check_host(report):
         raise Problem("Docker Compose is not available")
     if tuple(map(int, found.groups())) < MINIMUM:
         raise Problem("Docker Compose 2.24.4 or newer is needed")
+    wanted = [
+        listen(setting("WAF_LISTEN_HTTP", "80")),
+        listen(setting("WAF_LISTEN_HTTPS", "443")),
+    ]
     if run("docker", "image", "inspect", image("agent"), check=False).returncode:
         raise Problem("The image is missing. Run docker compose build agent")
     if RUNTIME.stat().st_mode & 0o077:
         report.fail("Other users can open .runtime. Run chmod 700 .runtime")
     free = shutil.disk_usage(ROOT).free / 1e9
     (report.ok if free > 5 else report.warn)(f"{free:.0f} GB free disk space")
-    running = compose("ps", "-q", "gateway", check=False).stdout.strip()
-    for name, default in (("WAF_HTTP_PORT", "80"), ("WAF_TLS_PORT", "443")):
-        address, port = published(name, default)
-        if running or not port:
+    held = own_ports()
+    for address, port in wanted:
+        if not port or port in held:
             continue
-        with socket.socket() as probe:
+        with socket.socket(
+            socket.AF_INET6 if ":" in address else socket.AF_INET
+        ) as probe:
             probe.settimeout(2)
             if probe.connect_ex((address, port)) == 0:
                 report.fail(f"Another program already uses port {port}")
@@ -499,8 +700,8 @@ def check_name(report, host):
         report.warn(f"{host} is not in DNS yet")
 
 
-def checked():
-    ready()
+def checked(applications=True):
+    """Test the configuration in config. Raises if something would not work."""
     report = Report()
     print("This server")
     check_host(report)
@@ -509,7 +710,8 @@ def checked():
     for site in sites:
         print(f"{site['site']}   https://{site['host']}")
         check_certificate(report, site)
-        check_origin(report, site, networks)
+        if applications:
+            check_origin(report, site, networks)
         check_name(report, site["host"])
         if site["client_identity"] == "trusted_proxy":
             report.ok("Visitor addresses come from your trusted proxy")
@@ -519,6 +721,11 @@ def checked():
 
 
 def check(args):
+    ready()
+    if unfinished():
+        raise Problem(
+            "An earlier command was interrupted. Run ./mirsox up or ./mirsox rollback"
+        )
     checked()
     print("Ready. Nothing was changed")
 
@@ -526,33 +733,12 @@ def check(args):
 # up and rollback
 
 
-def keep(folder):
-    """Remember the configuration that works now."""
-    folder.mkdir(mode=0o700, exist_ok=True)
-    for name, path in KEPT.items():
-        replace(folder / name, path.read_bytes(), 0o600)
-
-
-def same(folder):
-    return all(
-        (folder / name).read_bytes() == p.read_bytes() for name, p in KEPT.items()
-    )
-
-
-def put_back(folder):
-    for name, path in KEPT.items():
-        mode = 0o600 if path == ENV else 0o644
-        replace(path, (folder / name).read_bytes(), mode)
-
-
 def bootstrap(command):
     """Run one step of the bootstrap job and show what it reports."""
     options = ("--rm", "--no-deps", "-T")
-    done = compose("run", *options, "bootstrap", "bootstrap", command).stdout
-    # Compose adds lines about its own containers.
-    lines = [line for line in done.splitlines() if line and not line.startswith(" ")]
-    if lines:
-        print("\n".join(lines))
+    done = compose("run", *options, "bootstrap", "bootstrap", command).stdout.strip()
+    if done:
+        print(done)
 
 
 def stores():
@@ -561,25 +747,42 @@ def stores():
     return hashlib.sha256(b"".join(rules)).hexdigest()
 
 
-def start():
+def prepare(returning=False):
+    """Everything that can refuse the configuration while the services still run."""
     provision()
     compose("up", "-d", "--no-build", "--wait", "db")
-    # Refuses a site file that the stored policies do not fit, while everything still runs.
+    if returning:
+        bootstrap("revert")
     bootstrap("plan")
-    known = APPLIED / "stores"
+
+
+def restart(sites):
+    """Start the services with the files in config and test each site."""
     services = list(SERVICES)
-    if known.exists() and known.read_text() != stores():
+    if state().get("stores", stores()) != stores():
         services += ["cache", "limits"]
     # Compose does not notice a changed file behind a mount, so name what reads them.
-    compose(
-        "up",
-        "-d",
-        "--no-build",
-        "--wait",
-        "--remove-orphans",
-        "--force-recreate",
-        *services,
-    )
+    options = ("-d", "--no-build", "--wait", "--remove-orphans", "--force-recreate")
+    global stopping
+    stopping = True
+    if state().get("restarting"):
+        # Docker Compose cannot continue a restart that was cut off. These containers hold
+        # no data, so begin again without them.
+        compose("rm", "--stop", "--force", *SERVICES)
+    remember(restarting=True)
+    done = compose("up", *options, *services, check=False)
+    remember(restarting=None)
+    try:
+        if done.returncode:
+            raise Problem(f"The services did not start\n{done.stderr.strip()}")
+        verify(sites)
+    except Problem as problem:
+        raise Offline(str(problem))
+    stopping = False
+
+
+# Whether an interruption can have left the sites offline
+stopping = False
 
 
 def served(site, port):
@@ -616,55 +819,57 @@ def verify(sites):
     port = gateway_port()
     for site in sites:
         name = site["site"]
-        if served(site, port) != fingerprint((CERTS / f"{name}.crt").read_bytes()):
-            raise Problem(
-                f"{name}: visitors do not get the certificate in .runtime/certs"
-            )
-        status = visit(site, port)
+        try:
+            if served(site, port) != fingerprint((CERTS / f"{name}.crt").read_bytes()):
+                raise Problem(
+                    f"{name}: visitors do not get the certificate in .runtime/certs"
+                )
+            status = visit(site, port)
+        except (OSError, http.client.HTTPException) as error:
+            raise Problem(f"{name}: a request through the gateway failed ({error})")
         # These come from the gateway itself, when it cannot reach what it needs.
         if status in (421, 502, 503, 504):
             raise Problem(f"{name}: a request through the gateway got {status}")
         print(f"{name}   https://{site['host']} answers {status}")
 
 
-def went_live():
-    if APPLIED.exists() and not same(APPLIED):
-        shutil.rmtree(PREVIOUS, ignore_errors=True)
-        APPLIED.rename(PREVIOUS)
-    keep(APPLIED)
-    replace(APPLIED / "stores", stores(), 0o600)
-
-
-def set_aside():
-    """Keep the refused files next to the working ones, for the operator to correct."""
-    for path in (SITES, OWN):
-        replace(path.with_name(path.name + ".refused"), path.read_bytes())
+def go_back(number):
+    """Run a configuration that worked before."""
+    put_back(number)
+    sites = inventory()["sites"]
+    prepare(returning=True)
+    restart(sites)
 
 
 def up(args):
+    ready()
+    finish()
     sites = checked()
+    prepare()
     try:
-        start()
-        verify(sites)
-    except Problem as problem:
-        if not APPLIED.exists():
-            raise
-        if same(APPLIED):
+        restart(sites)
+    except Offline as problem:
+        known = state()
+        if known.get("adopted"):
             raise Problem(
-                f"{problem}\nThe configuration did not change, so nothing was undone"
+                f'{problem}\nTo return to the demo profile, follow "To go back" in'
+                " guides/production.md"
+            )
+        if "applied" not in known:
+            raise
+        if not edited():
+            raise Problem(
+                f"{problem}\nThe configuration did not change. Nothing was undone"
             )
         print(problem, file=sys.stderr)
         print("Going back to the configuration that worked", file=sys.stderr)
         set_aside()
-        put_back(APPLIED)
-        bootstrap("revert")
-        start()
-        verify(inventory()["sites"])
+        go_back(known["applied"])
         raise Problem(
             "The new configuration did not work, and the former one runs again."
             " Your files are in config with the ending .refused"
         )
-    first = not APPLIED.exists()
+    first = "applied" not in state()
     went_live()
     print("MirsOx is running")
     if first:
@@ -675,37 +880,67 @@ def up(args):
 
 def rollback(args):
     ready()
-    if not PREVIOUS.exists():
+    finish()
+    known, changed = state(), edited()
+    # Files that do not run are a change that failed or never started. Drop that first.
+    target = known.get("applied" if changed else "previous")
+    if target is None:
         raise Problem("There is no earlier configuration to return to")
-    present = Path(tempfile.mkdtemp(dir=RUNTIME))
+    present = snapshot()
+    if changed:
+        set_aside()
+        print("Your files that do not run are in config with the ending .refused")
     try:
-        keep(present)
-        put_back(PREVIOUS)
-        try:
-            sites = checked()
-        except Problem:
-            put_back(present)
+        put_back(target)
+        # An application that is down must not keep a working configuration from running.
+        sites = checked(applications=False)
+        prepare(returning=True)
+    except BaseException:
+        put_back(present)
+        raise
+    try:
+        restart(sites)
+    except Offline as problem:
+        if changed:
             raise
-        bootstrap("revert")
-        try:
-            start()
-            verify(sites)
-        except Problem:
-            put_back(present)
-            bootstrap("revert")
-            start()
-            raise
-        went_live()
-    finally:
-        shutil.rmtree(present)
-    print("The earlier configuration runs again. ./mirsox rollback undoes this")
+        print(problem, file=sys.stderr)
+        print("Going back to the present configuration", file=sys.stderr)
+        go_back(known["applied"])
+        raise Problem(
+            "The earlier configuration did not work, and the present one runs again"
+        )
+    went_live()
+    if changed:
+        print("The configuration that worked runs again")
+    else:
+        print("The earlier configuration runs again. ./mirsox rollback undoes this")
 
 
 # certificate
 
 
+def known_sites():
+    """Sites in config, and those that visitors reach now. A renewal must also work while
+    config/sites.toml holds a half-finished change."""
+    running = compose("ps", "-q", "--status", "running", "gateway", check=False)
+    applied = state().get("applied")
+    live = {}
+    if running.stdout.strip() and applied:
+        live = {
+            s["site"]: s for s in inventory(HISTORY / applied / "sites.toml")["sites"]
+        }
+    try:
+        planned = {s["site"]: s for s in inventory()["sites"]}
+    except Problem:
+        if not live:
+            raise
+        planned = {}
+    return planned, live
+
+
 def certificate(args):
     ready()
+    finish()
     lineage = os.environ.get("RENEWED_LINEAGE")
     if args.certbot and not lineage:
         raise Problem("--certbot works only as a deploy hook of certbot")
@@ -717,7 +952,8 @@ def certificate(args):
         cert, key = Path(cert).read_bytes(), Path(key).read_bytes()
     except OSError as error:
         raise Problem(f"Cannot read {error.filename}: {error.strerror}")
-    sites = {site["site"]: site for site in inventory()["sites"]}
+    planned, live = known_sites()
+    sites = {**planned, **live}
     chosen = args.site
     if not chosen:
         # One certificate can cover several sites.
@@ -733,53 +969,76 @@ def certificate(args):
             raise Problem(f"There is no site {name} in config/sites.toml")
         if problem := certificate_problem(sites[name]["host"], cert, key):
             raise Problem(f"The certificate {problem}. Nothing was changed")
-    paths = [(CERTS / f"{n}.crt", CERTS / f"{n}.key") for n in chosen]
-    former = {p: p.read_bytes() if p.exists() else None for pair in paths for p in pair}
-    for crt, private in paths:
-        replace(private, key, 0o444)
-        replace(crt, cert, 0o444)
-    running = compose(
-        "ps", "-q", "--status", "running", "gateway", check=False
-    ).stdout.strip()
-    if running:
-        try:
+    now = [name for name in chosen if name in live]
+    install(chosen, cert, key, [live[name] for name in now])
+    until = expiry(cert)
+    if now:
+        print(
+            f"Installed for {', '.join(now)}, valid until {until}. Visitors get it now"
+        )
+    if later := [name for name in chosen if name not in live]:
+        print(
+            f"Installed for {', '.join(later)}, valid until {until}. Next: ./mirsox up"
+        )
+
+
+def install(names, cert, key, live):
+    """Replace the files and show the new certificate to visitors, or change nothing."""
+    folder(HISTORY, 0o700)
+    former = Path(tempfile.mkdtemp(dir=HISTORY, prefix="certificates-"))
+    files = {
+        f"{name}.{kind}": data
+        for name in names
+        for kind, data in (("key", key), ("crt", cert))
+    }
+    for name in files:
+        path = CERTS / name
+        replace(former / name, path.read_bytes() if path.exists() else b"", 0o600)
+    # If this is interrupted, the next command puts the former pair back.
+    remember(certificates=str(former))
+    try:
+        for name, data in files.items():
+            replace(CERTS / name, data, 0o444)
+        if live:
             compose("exec", "-T", "gateway", "nginx", "-t")
             compose("exec", "-T", "gateway", "nginx", "-s", "reload")
             port, wanted = gateway_port(), fingerprint(cert)
             end = time.monotonic() + 20
-            while any(served(sites[name], port) != wanted for name in chosen):
+            while any(served(site, port) != wanted for site in live):
                 if time.monotonic() > end:
                     raise Problem("Visitors still get the former certificate")
                 time.sleep(0.5)
-        except (Problem, OSError):
-            for path, data in former.items():
-                path.unlink() if data is None else replace(path, data, 0o444)
+    except BaseException as error:
+        put_back_certificates()
+        if live:
             compose("exec", "-T", "gateway", "nginx", "-s", "reload", check=False)
-            raise
-    state = "Visitors get it now" if running else "Used at the next start"
-    print(f"Installed for {', '.join(chosen)}, valid until {expiry(cert)}. {state}")
+        if isinstance(error, OSError):
+            raise Problem(f"The certificate could not be installed ({error})")
+        raise
+    remember(certificates=None)
+    shutil.rmtree(former, ignore_errors=True)
 
 
 # backup and restore
 
 
-def recovery(action, folder):
+def recovery(action, target):
     ready()
     result = run(
-        *(sys.executable, "demo/recovery.py", action, folder),
+        *(sys.executable, "demo/recovery.py", action, str(target)),
         env={**os.environ, "WAF_SITES_FILE": "config/sites.toml"},
         check=False,
     )
     if result.returncode:
-        raise Problem((result.stdout.strip().splitlines() or ["Recovery failed"])[-1])
+        raise Problem((result.stderr.strip().splitlines() or ["Recovery failed"])[-1])
 
 
 def backup(args):
     now = datetime.now(timezone.utc)  # noqa: UP017 (also runs on Python 3.9)
     stamp = now.strftime("%Y%m%d-%H%M%S")
-    folder = args.folder or f".runtime/backup-{stamp}"
-    recovery("backup", folder)
-    print(f"Saved to {folder}. Copy it to another host")
+    target = args.folder or f".runtime/backup-{stamp}"
+    recovery("backup", target)
+    print(f"Saved to {target}. Copy it to another host")
     print(
         "Also keep .env, config and the keys in .runtime. The backup is useless without them"
     )
@@ -822,10 +1081,8 @@ def arguments():
         help="keep the data of an installation that used the demo profile",
     )
     new.add_argument("--project", help="name of this installation, mirsox by default")
-    new.add_argument(
-        "--tls-port", help="443 by default, or an address like 192.0.2.10:443"
-    )
-    new.add_argument("--http-port", help="80 by default")
+    new.add_argument("--listen-https", help="443 by default, or like 192.0.2.10:443")
+    new.add_argument("--listen-http", help="80 by default, or like 192.0.2.10:80")
     command(
         check, "Test the configuration, certificates and applications. Changes nothing"
     )
@@ -845,11 +1102,31 @@ def arguments():
     return parser.parse_args()
 
 
-if __name__ == "__main__":
+def stop(number, frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    # A lost connection to the server must not skip the cleanup.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, stop)
+    chosen = arguments()
     try:
-        chosen = arguments()
-        chosen.function(chosen)
+        if chosen.command == "check" or not RUNTIME.exists():
+            chosen.function(chosen)
+        else:
+            with alone():
+                chosen.function(chosen)
     except Problem as error:
         sys.exit(f"{error}")
     except KeyboardInterrupt:
-        sys.exit("\nStopped")
+        if stopping:
+            sys.exit(
+                "\nInterrupted while the services restarted. Your sites can be offline.\n"
+                "Run ./mirsox rollback for the configuration that worked, or ./mirsox up again"
+            )
+        sys.exit("\nInterrupted")
+
+
+if __name__ == "__main__":
+    main()
