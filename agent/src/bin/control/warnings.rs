@@ -14,6 +14,8 @@ const CONFIRM: u32 = 3;
 // Keep a single event, such as dropped records, visible for a while.
 const HOLD: u64 = 300;
 const FULL: f64 = 0.75;
+// Long enough to notice that an automatic renewal failed.
+const RENEW: u64 = 14 * 86400;
 const SOON: u64 = 900;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -122,6 +124,20 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
             "crs_exceptions",
             "The gateway could not load the latest CRS exceptions. The former ones still apply."
                 .into(),
+        ));
+    }
+    if let Some(ends) = s.certificate_ends
+        && ends < s.measured + RENEW
+    {
+        let left = match ends.saturating_sub(s.measured) / 86400 {
+            0 if ends <= s.measured => "has ended".into(),
+            0 => "ends today".into(),
+            1 => "ends in a day".into(),
+            days => format!("ends in {days} days"),
+        };
+        found.push((
+            "certificate",
+            format!("The certificate of a site {left}. Visitors get an error without a new one."),
         ));
     }
     if s.limits.is_none() {
@@ -423,6 +439,28 @@ mod tests {
         );
         let text = metrics(&watch.active.values().cloned().collect::<Vec<_>>());
         assert!(text.contains("waf_warning{condition=\"quota_store\"} 1\n"));
+    }
+
+    #[test]
+    fn a_certificate_warns_two_weeks_before_it_ends() {
+        let summary = |left: i64| {
+            let mut s = healthy(2_000_000);
+            s.certificate_ends = Some(s.measured.saturating_add_signed(left));
+            let found = lasting(&s);
+            found.into_iter().map(|(_, text)| text).next()
+        };
+        let day = 86400;
+        assert_eq!(summary(14 * day), None);
+        for (left, text) in [
+            (14 * day - 1, "ends in 13 days"),
+            (day, "ends in a day"),
+            (day - 1, "ends today"),
+            (0, "has ended"),
+            (-9 * day, "has ended"),
+        ] {
+            let summary = summary(left).unwrap();
+            assert!(summary.contains(text), "{summary}");
+        }
     }
 
     #[test]

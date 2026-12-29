@@ -252,12 +252,14 @@ def renewal(server):
     former = server.served()
     thread.start()
     try:
-        cert, key = issue(server.files, "second", HOST)
+        cert, key = issue(server.files, "second", HOST, days=10)
         pair = ("--cert", str(cert), "--key", str(key))
         output = server.mirsox("certificate", "shop", *pair)
         assert "Visitors get it now" in output, output
         second = server.served()
         assert second != former
+        warning = "The certificate of a site ends in 9 days"
+        eventually(lambda: warning in server.compose("logs", "control"), 45)
         # As certbot calls it after a renewal.
         lineage = server.files / "live"
         lineage.mkdir()
@@ -268,6 +270,8 @@ def renewal(server):
         server.mirsox("certificate", "--certbot", env=environment)
         third = server.served()
         assert third not in (former, second)
+        resolved = "Resolved: The certificate of a site"
+        eventually(lambda: resolved in server.compose("logs", "control"), 45)
         # nginx cannot start with this file. The certificate goes back as well.
         write = "echo 'broken_setting on;' > /etc/nginx/conf.d/broken.conf"
         server.compose("exec", "-T", "gateway", "sh", "-c", write)

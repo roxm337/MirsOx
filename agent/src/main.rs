@@ -399,6 +399,25 @@ async fn refused(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+// When the certificate of each site ends, as nginx serves it. Kept in the ban store, so a
+// restart of the agent does not hide it. A silent gateway makes it unknown.
+async fn certificates(
+    State(mut app): State<App>,
+    axum::Json(mut ends): axum::Json<std::collections::BTreeMap<String, u64>>,
+) -> StatusCode {
+    let policy = app.policy.borrow().clone();
+    ends.retain(|site, _| policy.sites.contains_key(site));
+    let mut save = redis::cmd("SET");
+    save.arg("waf:v1:system:certificates")
+        .arg(serde_json::json!(ends).to_string())
+        .arg("EX")
+        .arg(3600);
+    match timeout(Duration::from_secs(1), save.query_async::<()>(&mut app.db)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
 // Write the exceptions of each new policy, and try again until that works. Meanwhile the
 // gateway keeps the former ones, and the console shows that.
 async fn hand_over(mut app: App) {
@@ -559,6 +578,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         .route("/internal/v1/verify", post(challenge::verify))
         .route("/internal/v1/check", post(check))
         .route("/internal/v1/refused", post(refused))
+        .route("/internal/v1/certificates", post(certificates))
         .with_state(app);
     tokio::try_join!(async { axum::serve(listener, router).await }, async {
         axum::serve(intel, queries).await

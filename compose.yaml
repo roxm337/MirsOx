@@ -209,6 +209,7 @@ services:
       - ./gateway:/etc/waf:ro
       - ./gateway/engine.envsh:/docker-entrypoint.d/05-engine.envsh:ro
       - ./gateway/rules.sh:/docker-entrypoint.d/98-rules.sh:ro
+      - ./gateway/certificates.sh:/docker-entrypoint.d/99-certificates.sh:ro
       - ./.runtime/certs:/certs:ro
       - telemetry:/telemetry:ro
       - rendered:/rendered:ro
