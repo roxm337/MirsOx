@@ -373,6 +373,7 @@ async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
     app.exceptions.loaded(
         header(&headers, "x-waf-rules").unwrap_or_default(),
         header(&headers, "x-waf-unknown-rules").unwrap_or_default(),
+        Instant::now(),
     );
     if header(&headers, "x-generation") != Some(app.policy.borrow().generation.as_str()) {
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -393,22 +394,27 @@ async fn ready(State(mut app): State<App>, headers: HeaderMap) -> StatusCode {
 
 async fn refused(State(app): State<App>, headers: HeaderMap) -> StatusCode {
     if let Some(version) = header(&headers, "x-waf-rules") {
-        app.exceptions.failed(version);
+        app.exceptions.refused(version);
     }
     StatusCode::NO_CONTENT
 }
 
-// Write the exceptions of each new policy. The gateway keeps blocking until it has them.
+// Write the exceptions of each new policy, and try again until that works. Meanwhile the
+// gateway keeps the former ones, and the console shows that.
 async fn hand_over(mut app: App) {
-    while app.policy.changed().await.is_ok() {
-        loop {
-            let sites = app.policy.borrow_and_update().exceptions();
-            let exceptions = app.exceptions.clone();
-            match tokio::task::spawn_blocking(move || exceptions.publish(sites)).await {
-                Ok(Ok(())) => break,
-                _ => eprintln!("Could not write the CRS exceptions"),
+    loop {
+        let sites = app.policy.borrow_and_update().exceptions();
+        let exceptions = app.exceptions.clone();
+        match tokio::task::spawn_blocking(move || exceptions.publish(&sites)).await {
+            Ok(Ok(())) => {
+                if app.policy.changed().await.is_err() {
+                    return;
+                }
             }
-            sleep(Duration::from_secs(2)).await;
+            _ => {
+                eprintln!("Could not write the CRS exceptions. Trying again");
+                sleep(Duration::from_secs(5)).await;
+            }
         }
     }
 }
@@ -417,7 +423,19 @@ async fn heartbeat(mut app: App) {
     let mut meter = mirsox_agent::resources::Meter::default();
     loop {
         let mut pipeline = redis::pipe();
-        for (site, policy) in &app.policy.borrow().sites {
+        let policy = app.policy.borrow().clone();
+        let report =
+            app.exceptions
+                .report(policy.sites.keys(), &policy.exceptions(), Instant::now());
+        // Before the revisions below, so that a new one never appears with an old state.
+        pipeline
+            .cmd("SET")
+            .arg("waf:v1:system:exceptions")
+            .arg(report.summary.to_string())
+            .arg("EX")
+            .arg(10)
+            .ignore();
+        for (site, policy) in &policy.sites {
             pipeline
                 .cmd("SET")
                 .arg(format!("waf:v1:{site}:applied"))
@@ -426,14 +444,6 @@ async fn heartbeat(mut app: App) {
                 .arg(10)
                 .ignore();
         }
-        let exceptions = app.exceptions.report(app.policy.borrow().sites.keys());
-        pipeline
-            .cmd("SET")
-            .arg("waf:v1:system:exceptions")
-            .arg(exceptions.to_string())
-            .arg("EX")
-            .arg(10)
-            .ignore();
         let feeds = app.feeds.borrow().clone();
         pipeline
             .cmd("SET")
@@ -444,8 +454,7 @@ async fn heartbeat(mut app: App) {
             .ignore();
         let mut sample = meter.sample();
         let mut enforcement = app.gate.snapshot();
-        let states = exceptions["sites"].as_object().into_iter().flatten();
-        enforcement.exceptions_refused = states.into_iter().any(|(_, state)| state == "failed");
+        enforcement.exceptions_behind = report.behind;
         sample.enforcement = Some(enforcement);
         pipeline
             .cmd("SET")
@@ -516,9 +525,12 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         ),
         exceptions: Arc::new(Exceptions::new(exceptions::FOLDER)),
     };
-    // Before the gateway starts, so that it begins with these exceptions.
+    // Before the gateway starts, so that it begins with these exceptions. Enforcement must
+    // start in any case, and hand_over tries again.
     let current = app.policy.borrow().exceptions();
-    app.exceptions.publish(current)?;
+    if let Err(error) = app.exceptions.publish(&current) {
+        eprintln!("Could not write the CRS exceptions: {error}");
+    }
     tokio::spawn(hand_over(app.clone()));
     tokio::spawn(heartbeat(app.clone()));
     if fs::exists(SOCKET)? {

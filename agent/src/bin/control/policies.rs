@@ -35,18 +35,29 @@ pub async fn get_site(State(app): State<App>, Path(id): Path<String>) -> Api {
         .query_async(&mut app.0.cache.clone())
         .await;
     let (agent_revision, active_bans, exceptions) = stats.unwrap_or_default();
+    let exception_state = exception_state(exceptions, &id, &policy);
     Ok(Json(
-        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans,"exceptions":exception_state(exceptions, &id)}),
+        json!({"profile":row.get::<_,Option<Value>>(2),"revision":revision,"generation":app.0.config.generation.get(..16),"policy":policy,"agent_revision":agent_revision,"active_bans":active_bans,"exceptions":exception_state}),
     ))
 }
 
 // What nginx confirmed through the agent. Without a recent report, nothing is confirmed.
-fn exception_state(report: Option<String>, site: &str) -> Value {
+fn exception_state(report: Option<String>, site: &str, policy: &Value) -> Value {
     let report: Value = report
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     let state = report["sites"][site].as_str().unwrap_or("unknown");
-    json!({"state":state,"unknown_rules":report["unknown_rules"]})
+    // The gateway names rules of all sites. Show only those of this one.
+    let exceptions = policy["crs"]["exceptions"].as_array();
+    let used = |rule: &&Value| {
+        exceptions
+            .into_iter()
+            .flatten()
+            .any(|e| e["rule"] == **rule)
+    };
+    let unknown = report["unknown_rules"].as_array().into_iter().flatten();
+    let unknown: Vec<_> = unknown.filter(used).collect();
+    json!({"state":state,"unknown_rules":unknown})
 }
 
 pub async fn history(State(app): State<App>, Path(id): Path<String>) -> Api {

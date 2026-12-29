@@ -116,10 +116,12 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
         }
     }
     let enforcement = s.agent.as_ref().and_then(|a| a.enforcement.as_ref());
-    if enforcement.is_some_and(|e| e.exceptions_refused) {
+    // Without a ready gateway, that is the problem to report.
+    if s.gateway_ready() == Some(true) && enforcement.is_some_and(|e| e.exceptions_behind) {
         found.push((
             "crs_exceptions",
-            "The gateway refused the latest CRS exceptions. The former ones still apply.".into(),
+            "The gateway could not load the latest CRS exceptions. The former ones still apply."
+                .into(),
         ));
     }
     if s.limits.is_none() {
@@ -294,7 +296,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mirsox_agent::resources::{BufferStatus, Collection};
+    use mirsox_agent::resources::{BufferStatus, Collection, Enforcement, Sample};
     use resources::StoreStats;
 
     fn healthy(at: u64) -> Snapshot {
@@ -421,6 +423,32 @@ mod tests {
         );
         let text = metrics(&watch.active.values().cloned().collect::<Vec<_>>());
         assert!(text.contains("waf_warning{condition=\"quota_store\"} 1\n"));
+    }
+
+    #[test]
+    fn exceptions_that_are_behind_warn_unless_the_gateway_is_away() {
+        let behind = |at, ready| {
+            let mut s = healthy(at);
+            s.collection.as_mut().unwrap().ready = Some(ready);
+            s.agent = Some(Sample {
+                at,
+                enforcement: Some(Enforcement {
+                    exceptions_behind: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            s
+        };
+        for (ready, condition) in [(true, "crs_exceptions"), (false, "gateway")] {
+            let mut watch = Watch::default();
+            changes(&mut watch, &behind(100, ready));
+            changes(&mut watch, &behind(105, ready));
+            assert_eq!(
+                changes(&mut watch, &behind(110, ready)),
+                [(condition, true)]
+            );
+        }
     }
 
     #[tokio::test]
