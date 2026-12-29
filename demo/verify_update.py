@@ -1,6 +1,7 @@
 """Install release archives from a private registry, update them and go back."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -94,6 +95,29 @@ def move(server, archive, folder):
     return revision
 
 
+def by_hand(server, archive, signature):
+    """The command of the guide, in a folder that is private like most home folders."""
+    guide = (ROOT / "guides/production.md").read_text()
+    command = re.search(
+        r"^COSIGN=.*?^  --bundle [^\n]*", guide, re.DOTALL | re.MULTILINE
+    )
+    home = server.files / "home"
+    home.mkdir(mode=0o700)
+    shutil.copy(archive, home)
+    shutil.copy(signature, home / f"{archive.name}.sigstore.json")
+    names = {"VERSION": "0.9.1", "SOURCE": "https://example.test", "FILE": archive.name}
+    done = subprocess.run(
+        ["sh", "-c", command[0]],
+        cwd=home,
+        env={**os.environ, **names},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode, done.stdout
+    return done.stderr
+
+
 def update(server, releases, revision):
     archive = releases.publish(
         "0.9.1", "gateway/forward.inc", "proxy_connect_timeout 3s;",
@@ -105,6 +129,9 @@ def update(server, releases, revision):
     given = ("update", "0.9.1", "--archive", str(archive))
     output = server.mirsox(*given, "--signature", str(fake), expect=1)
     assert "The signature is not valid. Nothing was changed" in output, output
+    # Cosign could read both files, and refused them for the right reason.
+    assert "bundle does not contain cert" in output, output
+    assert "bundle does not contain cert" in by_hand(server, archive, fake)
     assert running(server) == releases.images["0.9.0"]
     output = server.mirsox(*given, "--without-signature")
     assert "MirsOx 0.9.1 runs" in output, output
@@ -115,6 +142,26 @@ def update(server, releases, revision):
     assert server.visit()[0] == 200 and server.visit("/private")[0] == 403
     assert server.api("sites/shop", server.sign_in())["revision"] == revision
     print("An update replaces the image and the files and keeps the data", flush=True)
+
+
+def refused(server, releases, revision):
+    """The new database does not start. The services never stop, and the old one returns."""
+    health = "test: [CMD, pg_isready, -U, waf]\n      interval: 2s\n      retries: 30"
+    never = "test: [CMD, 'false']\n      interval: 1s\n      retries: 2"
+    archive = releases.publish("0.9.1-rc.1", "compose.yaml", health, never)
+    before = server.compose("ps", "-q", "gateway")
+    given = ("update", "0.9.1-rc.1", "--archive", str(archive), "--without-signature")
+    output = server.mirsox(*given, expect=1)
+    assert "The files of MirsOx 0.9.0 are back" in output, output
+    assert "offline" not in output, output
+    assert server.compose("ps", "-q", "gateway") == before
+    database = json.loads(docker("inspect", server.compose("ps", "-q", "db")))[0]
+    assert "pg_isready" in database["Config"]["Healthcheck"]["Test"], database["Config"]
+    assert database["State"]["Health"]["Status"] == "healthy"
+    assert server.visit()[0] == 200 and server.visit("/private")[0] == 403
+    token = server.sign_in()
+    assert server.api("sites/shop", token)["revision"] == revision
+    print("A refused update stops nothing and returns the database", flush=True)
 
 
 def broken(server, releases):
@@ -152,6 +199,7 @@ def run(server):
         first = releases.publish("0.9.0")
         # The archive names our image by its usual name only in the source files.
         revision = move(server, first, folder)
+        refused(server, releases, revision)
         update(server, releases, revision)
         broken(server, releases)
         back(server, releases, revision)
