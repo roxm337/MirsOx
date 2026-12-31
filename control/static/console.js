@@ -1217,9 +1217,48 @@ function differences(old, p) {
   }
   return rows.join("");
 }
+function previewResults(result) {
+  if (!result.sample) return "<p>No traffic recorded for this site yet.</p>";
+  const impact = (x) =>
+    `${x.added} new · ${x.removed} removed · ${x.unchanged} unchanged · ${x.unknown} unknown`;
+  const missing = {
+    policy_context: "policy check or matching configuration",
+    network: "client IP",
+    bot_source: "crawler list membership",
+    user_agent: "user agent",
+    content_type: "content type",
+  };
+  const rules = (items) =>
+    items
+      .map(({ id, action, counts }) => {
+        const gaps = Object.entries(counts.missing)
+          .map(([key, n]) => `${missing[key] || key} (${n})`)
+          .join(", ");
+        return (
+          pair(
+            `${id} · ${action}`,
+            `${counts.matched} matched · ${counts.unmatched} unmatched · ${counts.unknown} unknown`,
+          ) + (gaps ? `<small>Missing evidence for ${h(gaps)}</small>` : "")
+        );
+      })
+      .join("");
+  return `<h3>Custom rule blocks</h3>
+    <p>Latest ${num(result.sample)} recorded requests · Compared with revision ${result.revision}</p>
+    <strong>${impact(result.blocks)}</strong>
+    <p>Other protections can still change the final decision. Unknown requests lack enough evidence to compare.</p>
+    <details><summary>By route</summary>
+    ${Object.entries(result.routes)
+      .map(([id, counts]) => pair(routeName(id), impact(counts)))
+      .join("")}</details>
+    ${result.candidate.length ? `<details open><summary>Draft rule matches</summary>${rules(result.candidate)}</details>` : ""}
+    ${result.current.length ? `<details><summary>Current rule matches</summary>${rules(result.current)}</details>` : ""}
+    <small>Rules can overlap. Missing fields may refer to the same request.</small>`;
+}
+
 let draft;
 function review(p, version, routes = [], restorable = true) {
   const changes = differences(snapshot.policy, p);
+  const hasRules = p.rules?.length || snapshot.policy.rules?.length;
   draft = { policy: p, expected_revision: snapshot.revision };
   drawer(
     version ? "Revision " + version : "Review changes",
@@ -1230,11 +1269,36 @@ function review(p, version, routes = [], restorable = true) {
  ${version ? `<details><summary>View policy</summary><pre>${h(JSON.stringify(p, null, 2))}</pre></details>` : ""}
  ${
    operator && changes && restorable
-     ? `<label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
+     ? `${
+         hasRules
+           ? `<section class="stack">
+ <button type="button" id="previewRules">Preview firewall rules</button>
+ <div id="previewResults" class="stack" aria-live="polite">Compare custom rules on up to 2,000 recent site events without publishing.</div></section>`
+           : ""
+       }
+ <label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
  <button class="primary">${version ? "Restore as new revision" : "Publish changes"}</button>`
      : ""
  }</form>`,
   );
+  const button = $("previewRules");
+  if (button) {
+    const output = $("previewResults");
+    const url = path("/preview");
+    const candidate = draft;
+    button.onclick = async () => {
+      button.disabled = true;
+      output.textContent = "Comparing recent traffic…";
+      try {
+        const result = await api(url, "POST", candidate);
+        if (output.isConnected) output.innerHTML = previewResults(result);
+      } catch (err) {
+        output.textContent = "Preview unavailable. " + err.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
 }
 async function versions() {
   const rows = await api(path("/revisions"));

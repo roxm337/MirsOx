@@ -257,9 +257,7 @@ impl Policy {
         let asn = std::cell::OnceCell::new();
         let mut first = None;
         for r in &self.rules {
-            if r.expires.is_some_and(|t| req.now >= t)
-                || r.route.as_ref().is_some_and(|v| v != req.route)
-                || r.method.as_ref().is_some_and(|v| v != req.method)
+            if !r.applies_to(req.route, req.method, req.now)
                 || r.network.is_some_and(|net| !net.contains(&req.ip))
                 || r.path.as_ref().is_some_and(|p| {
                     !req.paths.covers(p, req.path) && !req.paths.covers(p, req.normal)

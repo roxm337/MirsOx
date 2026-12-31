@@ -6,6 +6,7 @@ mod investigation;
 mod monitoring;
 mod operations;
 mod policies;
+mod preview;
 mod reports;
 mod resources;
 mod warnings;
@@ -271,6 +272,7 @@ fn routes(app: App) -> Router {
             "/v1/sites/{site}",
             Router::new()
                 .route("/", get(policies::get_site).put(policies::update))
+                .route("/preview", axum::routing::post(preview::evaluate))
                 .route("/revisions", get(policies::history))
                 .route("/revisions/{revision}", get(policies::version))
                 .route("/bans", get(bans::list).post(bans::ban))

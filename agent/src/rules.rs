@@ -36,6 +36,14 @@ pub struct Rule {
     pub expires: Option<u64>,
 }
 
+impl Rule {
+    pub fn applies_to(&self, route: &str, method: &str, now: u64) -> bool {
+        self.expires.is_none_or(|end| now < end)
+            && self.route.as_deref().is_none_or(|r| r == route)
+            && self.method.as_deref().is_none_or(|m| m == method)
+    }
+}
+
 static IDS: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z][a-z0-9-]{0,31}$").unwrap());
 static SOURCES: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("../sources.json")).unwrap());

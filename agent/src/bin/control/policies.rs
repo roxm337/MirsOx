@@ -162,11 +162,7 @@ async fn write_snapshot(app: &App, db: &tokio_postgres::Client) -> Api<()> {
     Ok(())
 }
 
-pub async fn update(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    Json(data): Json<Update>,
-) -> Api {
+pub(super) fn candidate(data: Update, site: &Site) -> Api<(i64, Value, String)> {
     if data.expected_revision < 1 || data.note.chars().count() > 240 {
         return Err(INVALID);
     }
@@ -180,9 +176,18 @@ pub async fn update(
         .crs
         .ends_in_time(now())
         .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
-    let exceptions = data.policy.crs.exceptions.clone();
-    let policy = validate(data.policy, app.site(&id)?)
+    let policy = validate(data.policy, site)
         .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    Ok((data.expected_revision, policy, data.note))
+}
+
+pub async fn update(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(data): Json<Update>,
+) -> Api {
+    let exceptions = data.policy.crs.exceptions.clone();
+    let (expected_revision, policy, note) = candidate(data, app.site(&id)?)?;
     // Finish publication even if the HTTP client goes away.
     let actor = accounts::actor();
     tokio::spawn(async move {
@@ -202,7 +207,7 @@ pub async fn update(
             .get::<_, Option<Value>>(1)
             .and_then(|crs| serde_json::from_value(crs).ok())
             .unwrap_or_default();
-        if rev != data.expected_revision {
+        if rev != expected_revision {
             return Err(Error(
                 StatusCode::CONFLICT,
                 "Policy changed, fetch latest revision",
@@ -216,7 +221,7 @@ pub async fn update(
         .await?;
         tx.execute(
             "INSERT INTO audit(site,operation,subject,detail,actor) VALUES($1,'Policy saved',$2,$3,$4)",
-            &[&id, &format!("Revision {next}"), &data.note, &actor],
+            &[&id, &format!("Revision {next}"), &note, &actor],
         )
         .await?;
         // An exception reduces protection, so each one gets an entry of its own.

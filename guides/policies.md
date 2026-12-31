@@ -4,6 +4,19 @@
 
 Firewall rules, exceptions, browser checks and automatic bans. Start every new control in **Observe**, review the matches, then enforce it.
 
+## Preview changes before publishing
+
+In **Security policies**, edit a firewall rule, review your changes and select **Preview firewall rules**. Operators can also preview a revision before restoring it. The preview compares the latest saved rules and the draft against the same set of up to 2,000 recorded events from this site. Both use the current time for expiry. Previewing leaves the policy, bans, challenge tickets and quotas alone.
+
+- **New** counts requests matching a draft block and no saved block.
+- **Removed** counts requests matching a saved block and no draft block.
+- **Unchanged** means the custom block result stays the same. A different rule may match.
+- **Unknown** means the available evidence cannot establish both results. Expand the rule details to see which fields are missing.
+
+For example, a POST rule on the login route can be evaluated using route and method. Adding a user agent condition makes matching login POSTs uncertain. Other routes can still be ruled out. A known block takes precedence over uncertain matches. Individual rule counts can overlap and include matches that another rule would supersede.
+
+Events without a policy revision, a matching configuration generation or a current route count as unknown. Country is available only on some denied traffic. The preview does not reconstruct client addresses, paths, headers, crawler memberships or ASNs. Collection gaps can skew the sample. Other protections such as CRS, quotas, bans and built-in filters can change the final decision. Review uncertain changes in Observe mode before enforcement.
+
 ## Firewall rules and scoped exceptions
 
 Open **Security policies → Firewall rules → Add rule**. Enter a unique lowercase ID, choose conditions and start in **Observe**. Review the change, publish with a note and check the applied revision. Use **Move up** or **Move down** to change priority. Review matches by rule ID in **Traffic explorer** before switching to **Block**.

@@ -275,6 +275,13 @@ fieldset {
 summary {
   cursor: pointer;
 }
+#previewResults {
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+#previewResults summary {
+  font-weight: 600;
+}
 #loginError,
 #dialogError {
   color: #ba2945;
