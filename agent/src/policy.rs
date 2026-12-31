@@ -167,13 +167,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The nginx settings of each site with CRS exceptions.
+    /// The CRS settings for nginx: `shop` with the exceptions of a site, and `shop.api` for
+    /// a route that is only observed.
     pub fn exceptions(&self) -> BTreeMap<String, String> {
-        let settings = self.sites.iter().map(|(id, p)| (id, p.crs.settings()));
+        let mut settings = BTreeMap::new();
+        for (site, policy) in &self.sites {
+            settings.insert(site.clone(), policy.crs.settings());
+            for route in policy.quotas.keys() {
+                settings.insert(format!("{site}.{route}"), policy.crs.observation(route));
+            }
+        }
+        settings.retain(|_, text| !text.is_empty());
         settings
-            .filter(|(_, text)| !text.is_empty())
-            .map(|(id, text)| (id.clone(), text))
-            .collect()
     }
 }
 

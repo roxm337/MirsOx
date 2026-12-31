@@ -283,7 +283,7 @@ impl Default for Defense {
 
 pub fn validate(mut policy: Policy, site: &Site) -> Result<Value, &'static str> {
     rules::validate(&policy.rules, site)?;
-    policy.crs.validate()?;
+    policy.crs.validate(site)?;
     if !(1..=3).contains(&policy.confirmations) {
         return Err("Require one to three independent publishers");
     }

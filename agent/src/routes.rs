@@ -46,7 +46,9 @@ pub fn adapt(
             changes.push(format!("{old} renamed to {}", route.id));
         }
         let rules = policy.rules.iter_mut().filter_map(|r| r.route.as_mut());
-        for id in rules.chain(&mut policy.defense.routes) {
+        let observed = policy.crs.observe.iter_mut();
+        let observed = observed.filter_map(|o| o.route.as_mut());
+        for id in rules.chain(&mut policy.defense.routes).chain(observed) {
             if id == old {
                 id.clone_from(&route.id);
             }
@@ -67,6 +69,9 @@ pub fn adapt(
         changes.push(format!("{id} removed"));
     }
     policy.quotas.retain(|id, _| known(id));
+    // Without its route, this protects more and not less, so it needs no decision.
+    let observe = &mut policy.crs.observe;
+    observe.retain(|o| o.route.as_ref().is_none_or(known));
     let kept: HashSet<_> = policy.quotas.keys().cloned().collect();
     for route in &site.routes {
         if !policy.quotas.contains_key(&route.id) {

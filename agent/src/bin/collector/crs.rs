@@ -17,6 +17,11 @@ static RULE: LazyLock<Regex> = LazyLock::new(|| {
     r#"\[file "/etc/modsecurity.d/owasp-crs/rules/(?:REQUEST|RESPONSE)-([0-9]{3})-[A-Z0-9-]+\.conf"\] \[line "[0-9]+"\] \[id "([0-9]{6})"\]"#
 ).unwrap()
 });
+// Checks of the body parser. They answer 400 on their own, and pass on an observed route.
+static PARSER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\[file "/etc/modsecurity.d/modsecurity\.conf"\] \[line "[0-9]+"\] \[id "(2000[0-9]{2})"\]"#)
+        .unwrap()
+});
 static SCORE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"\[msg "(?:In|Out)bound Anomaly Score Exceeded(?: in phase [13])? \(Total Score: ([0-9]{1,8})\)"\]"#,
@@ -43,8 +48,34 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     rest.split_once("\"]").map(|(v, _)| v)
 }
 
+/// The name of the form or JSON field that a rule matched, never its value. A visitor
+/// chooses the value, and could name another field in it, so only the first place counts.
+fn matched_field(line: &str) -> Option<String> {
+    const VARIABLE: &str = "' against variable `";
+    let (_, start) = line.split_once("ModSecurity: Warning. ")?;
+    let name = if start.starts_with("Matched \"Operator `") {
+        let (_, variable) = start.split_once(VARIABLE)?;
+        variable
+            .split_once("' (Value: `")?
+            .0
+            .strip_prefix("ARGS:")?
+    } else if start.starts_with("detected ") {
+        let data = field(line, "[data \"Matched Data: ")?;
+        let (found, rest) = data.split_once(" found within ARGS:")?;
+        // libinjection reports a short fingerprint here, which cannot hold a sentence.
+        if found.len() > 8 {
+            return None;
+        }
+        rest.trim_start().split_once(": ")?.0
+    } else {
+        return None;
+    };
+    mirsox_agent::inspection::field_name(name)
+}
+
 fn category(family: u32) -> &'static str {
     match family {
+        200 => "Malformed request",
         911 => "HTTP method",
         913 => "Scanner detection",
         920 => "Protocol enforcement",
@@ -98,12 +129,21 @@ pub fn rule_ids(evidence: &Value) -> Vec<&Value> {
 // CRS numbers its response rules from 950000.
 const RESPONSES: u32 = 950_000;
 
-#[derive(Default)]
-struct Matches {
-    rules: Vec<(u32, u8)>,
-    block: Option<(u32, u32)>,
+struct Hit {
+    rule: u32,
+    severity: u8,
+    fields: Vec<String>,
 }
 
+#[derive(Default)]
+struct Matches {
+    rules: Vec<Hit>,
+    block: Option<(u32, u32)>,
+    /// What would have blocked on a route that is only observed, the first one counts.
+    observed: Option<(u32, Option<u32>)>,
+}
+
+const FIELDS: usize = 8;
 const CAPACITY: usize = 4096;
 // The record of a refused request waits for its client to read the answer. nginx gives up
 // after 30 seconds without progress, so evidence must live longer than that.
@@ -193,11 +233,21 @@ impl Pending {
     pub fn record(&mut self, line: &str) -> Option<()> {
         let line = connector(line)?;
         let prefix = PREFIX.captures(line)?;
-        let rule = RULE.captures(line)?;
-        let id: u32 = rule[2].parse().ok()?;
-        if id / 1000 != rule[1].parse::<u32>().ok()?
-            || line.matches("[file \"").count() != 1
-            || !line.contains("[ver \"OWASP_CRS/")
+        let rule = RULE.captures(line);
+        // Not a CRS rule, so it only matters where nothing refuses the request.
+        let parser = match &rule {
+            Some(_) => None,
+            None => Some(PARSER.captures(line).filter(|_| &prefix[2] == "Warning.")?),
+        };
+        let id: u32 = match (&rule, &parser) {
+            (Some(rule), _) => rule[2].parse().ok()?,
+            (_, Some(parser)) => parser[1].parse().ok()?,
+            _ => return None,
+        };
+        if line.matches("[file \"").count() != 1
+            || rule.is_some_and(|rule| {
+                rule[1].parse() != Ok(id / 1000) || !line.contains("[ver \"OWASP_CRS/")
+            })
         {
             return None;
         }
@@ -212,19 +262,26 @@ impl Pending {
         {
             return None;
         }
-        let severity: u8 = field(line, "[severity \"")?.parse().ok()?;
-        if severity > 7 {
-            return None;
-        }
-        let block = match (&prefix[1], &prefix[2], id) {
+        // The parser checks have no severity of their own. They count as critical in CRS.
+        let severity: u8 = match field(line, "[severity \"")? {
+            _ if parser.is_some() => 2,
+            severity => severity.parse().ok().filter(|n| *n <= 7)?,
+        };
+        let score = || SCORE.captures(line)?[1].parse::<u32>().ok();
+        let (mut block, mut observed) = (None, None);
+        match (&prefix[1], &prefix[2], id) {
             ("error", msg, 949110 | 949111 | 959100 | 959101)
                 if msg.starts_with("Access denied") =>
             {
-                Some((id, SCORE.captures(line)?[1].parse::<u32>().ok()?))
+                block = Some((id, score()?));
             }
-            ("info", "Warning.", 911000..=948999 | 950000..=956999) => None,
+            ("info", "Warning.", 949110 | 949111 | 959100 | 959101) => {
+                observed = Some((id, Some(score()?)));
+            }
+            ("info", "Warning.", 911000..=948999 | 950000..=956999) => {}
+            ("info", "Warning.", _) if parser.is_some() => observed = Some((id, None)),
             _ => return None,
-        };
+        }
         let now = Instant::now();
         // A slow page can be stopped after the evidence about its request has expired.
         if self.entries.get(request).is_some_and(|e| e.until <= now) {
@@ -254,8 +311,25 @@ impl Pending {
         let evidence = &mut entry.matches;
         if block.is_some() {
             evidence.block = block;
-        } else if evidence.rules.len() < 32 && !evidence.rules.iter().any(|(n, _)| *n == id) {
-            evidence.rules.push((id, severity));
+            return Some(());
+        }
+        if evidence.observed.is_none() {
+            evidence.observed = observed;
+        }
+        if observed.is_some_and(|(_, score)| score.is_some()) {
+            return Some(());
+        }
+        // A visitor chooses these names, so one request cannot store many.
+        let stored: usize = evidence.rules.iter().map(|hit| hit.fields.len()).sum();
+        let field = matched_field(line).filter(|_| stored < FIELDS);
+        if let Some(hit) = evidence.rules.iter_mut().find(|hit| hit.rule == id) {
+            hit.fields.extend(field.filter(|f| !hit.fields.contains(f)));
+        } else if evidence.rules.len() < 32 {
+            evidence.rules.push(Hit {
+                rule: id,
+                severity,
+                fields: field.into_iter().collect(),
+            });
         }
         Some(())
     }
@@ -270,22 +344,33 @@ impl Pending {
         if site != host || Instant::now() > until {
             return None;
         }
-        let (blocking_rule, score) = matches.block?;
+        let observed = matches.block.is_none();
+        let (blocking_rule, score) = match matches.block {
+            Some((rule, score)) => (rule, Some(score)),
+            None => matches.observed?,
+        };
         // Requests and responses are scored separately. List only the rules behind this block.
         let response = blocking_rule > RESPONSES;
         let rules: Vec<_> = matches
             .rules
             .into_iter()
-            .filter(|(id, _)| (*id > RESPONSES) == response)
-            .map(|(id, severity)| {
-                json!({
-                    "id":id,"category":category(id/1000),"severity":severity
-                })
+            .filter(|hit| (hit.rule > RESPONSES) == response)
+            .map(|hit| {
+                let mut rule = json!({
+                    "id":hit.rule,"category":category(hit.rule/1000),"severity":hit.severity
+                });
+                if !hit.fields.is_empty() {
+                    rule["fields"] = json!(hit.fields);
+                }
+                rule
             })
             .collect();
         let mut evidence = json!({"blocking_rule":blocking_rule,"score":score,"rules":rules});
         if response {
             evidence["response"] = json!(true);
+        }
+        if observed {
+            evidence["observed"] = json!(true);
         }
         Some(evidence)
     }
@@ -392,6 +477,127 @@ pub mod tests {
         assert_eq!(event["rules"][0]["id"], 941100);
         assert_eq!(event["rules"].as_array().unwrap().len(), 1);
         assert!(event.get("response").is_none());
+    }
+
+    fn logged(message: &str, file: &str, rule: u32, data: &str) -> String {
+        sample(false)
+            .replace("Warning. ", &format!("Warning. {message}"))
+            .replace("owasp-crs/rules/REQUEST-941-TEST.conf", file)
+            .replace("941100", &rule.to_string())
+            .replace("[data \"private text\"]", &format!("[data \"{data}\"]"))
+    }
+
+    fn total(rule: u32, family: &str, bound: &str) -> String {
+        logged("", &format!("owasp-crs/rules/{family}-TEST.conf"), rule, "").replace(
+            "private text",
+            &format!("{bound} Anomaly Score Exceeded (Total Score: 8)"),
+        )
+    }
+
+    #[test]
+    fn an_observed_route_records_what_it_lets_through() {
+        let mut pending = Pending::new();
+        let inbound = total(949110, "REQUEST-949", "Inbound");
+        for line in [&sample(false), &inbound] {
+            pending.record(line).unwrap();
+        }
+        // The answer of the application comes after the request.
+        pending
+            .record(&total(959100, "RESPONSE-959", "Outbound"))
+            .unwrap();
+        let event = pending.take("shop.test", ID).unwrap();
+        assert_eq!(
+            event,
+            json!({"blocking_rule":949110,"score":8,"observed":true,
+                "rules":[{"id":941100,"category":"Cross-site scripting","severity":2}]})
+        );
+        // A real block is never reported as observed.
+        for line in [&inbound, &sample(true)] {
+            pending.record(line).unwrap();
+        }
+        let event = pending.take("shop.test", ID).unwrap();
+        assert!(event.get("observed").is_none() && event["score"] == 10);
+        let broken = logged("", "modsecurity.conf", 200002, "JSON parsing error")
+            .replace("OWASP_CRS/4.25.2", "");
+        pending.record(&broken).unwrap();
+        let event = pending.take("shop.test", ID).unwrap();
+        assert_eq!(event["score"], Value::Null);
+        assert_eq!(event["rules"][0]["category"], "Malformed request");
+        let refused = broken
+            .replace("[info]", "[error]")
+            .replace("Warning.", "Access denied with code 400 (phase 2).");
+        assert!(pending.record(&refused).is_none());
+    }
+
+    #[test]
+    fn a_rule_names_its_field_but_never_the_value() {
+        let file = "owasp-crs/rules/REQUEST-941-TEST.conf";
+        let fields = |lines: &[String]| {
+            let mut pending = Pending::new();
+            for line in lines {
+                pending.record(line).unwrap();
+            }
+            pending.record(&sample(true)).unwrap();
+            let event = pending.take("shop.test", ID).unwrap();
+            assert!(!event.to_string().contains("secret"));
+            event["rules"][0]["fields"].clone()
+        };
+        let operator = |variable: &str, value: &str| {
+            let message = format!(
+                "Matched \"Operator `Rx' with parameter `(?i)<x' against variable `{variable}' (Value: `{value}' ) "
+            );
+            logged(&message, file, 941110, "secret")
+        };
+        let library = |data: &str| {
+            logged(
+                "detected SQLi using libinjection. ",
+                file,
+                941110,
+                &format!("Matched Data: {data}"),
+            )
+        };
+        for (line, name) in [
+            (
+                operator("ARGS:json.items.array_1.note", "secret"),
+                json!(["json.items[].note"]),
+            ),
+            (
+                library("s&1c found within ARGS: comment[body]: secret"),
+                json!(["comment[body]"]),
+            ),
+            (
+                library("XSS data found within ARGS:json.text: secret"),
+                json!(["json.text"]),
+            ),
+            (operator("REQUEST_COOKIES:a", "secret"), Value::Null),
+            (operator("ARGS_NAMES:a", "secret"), Value::Null),
+            // Names and values that imitate the log format
+            (
+                operator("ARGS:a secret", "' against variable `ARGS:b' (Value: `"),
+                Value::Null,
+            ),
+            (
+                operator("TX:1", "' against variable `ARGS:b' (Value: `"),
+                Value::Null,
+            ),
+            (library("s&1c secret found within ARGS:b: x"), Value::Null),
+            (
+                library("s&1c found within ARGS:a secret: found within ARGS:b: x"),
+                Value::Null,
+            ),
+        ] {
+            assert_eq!(fields(std::slice::from_ref(&line)), name, "{line}");
+        }
+        let two = [
+            operator("ARGS:a", ""),
+            operator("ARGS:b", ""),
+            operator("ARGS:a", ""),
+        ];
+        assert_eq!(fields(&two), json!(["a", "b"]));
+        let many: Vec<_> = (0..20)
+            .map(|i| operator(&format!("ARGS:a{i}"), ""))
+            .collect();
+        assert_eq!(fields(&many).as_array().unwrap().len(), FIELDS);
     }
 
     #[test]
