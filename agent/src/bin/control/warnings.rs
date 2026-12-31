@@ -140,6 +140,15 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
             format!("The certificate of a site {left}. Visitors get an error without a new one."),
         ));
     }
+    if !s.feeds_waiting.is_empty() {
+        found.push((
+            "ip_lists",
+            format!(
+                "An abnormal change waits for review: {}. The former list applies until it expires.",
+                s.feeds_waiting.join(", ")
+            ),
+        ));
+    }
     if s.limits.is_none() {
         found.push((
             "quota_store",
@@ -439,6 +448,16 @@ mod tests {
         );
         let text = metrics(&watch.active.values().cloned().collect::<Vec<_>>());
         assert!(text.contains("waf_warning{condition=\"quota_store\"} 1\n"));
+    }
+
+    #[test]
+    fn a_held_list_warns_until_someone_decides() {
+        let mut s = healthy(100);
+        assert!(lasting(&s).is_empty());
+        s.feeds_waiting = vec!["CINS Army".into()];
+        let found = lasting(&s);
+        assert_eq!(found[0].0, "ip_lists");
+        assert!(found[0].1.contains("review: CINS Army."));
     }
 
     #[test]

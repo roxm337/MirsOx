@@ -389,14 +389,17 @@ impl Identity {
     }
     // Account activity covers the whole installation, so one site's role is not enough.
     fn sees_activity(&self, app: &App, role: Role) -> bool {
-        let operates = |s: &mirsox_agent::Site| {
-            self.grants.get(&s.id).and_then(Value::as_str) == Some("operator")
-        };
         if self.name.is_some() {
-            app.0.config.sites.iter().all(operates)
+            self.operates_all(app)
         } else {
             role.operator
         }
+    }
+    fn operates_all(&self, app: &App) -> bool {
+        let operates = |s: &mirsox_agent::Site| {
+            self.grants.get(&s.id).and_then(Value::as_str) == Some("operator")
+        };
+        app.0.config.sites.iter().all(operates)
     }
 }
 
@@ -445,6 +448,10 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         match path {
             "/v1/sites" | "/v1/session" | "/v1/feeds" | "/v1/access" => (),
             "/v1/databases" | "/v1/resources" | "/metrics" if user.all_sites(app) => {}
+            // The IP lists apply to every site, and so does a decision about one.
+            _ if path.starts_with("/v1/feeds/") && user.operates_all(app) => {
+                return Ok((user, true));
+            }
             _ => return Err(FORBIDDEN),
         }
         false

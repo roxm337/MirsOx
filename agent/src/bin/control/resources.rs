@@ -54,6 +54,8 @@ pub struct Snapshot {
     pub limits: Option<StoreStats>,
     /// When the first certificate of any site ends.
     pub certificate_ends: Option<u64>,
+    /// IP lists whose abnormal change waits for an operator.
+    pub feeds_waiting: Vec<String>,
     pub pool_busy: usize,
     pub pool_max: usize,
     pub pool_waiting: usize,
@@ -239,6 +241,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         collection,
         measured,
         certificate_ends,
+        feeds_waiting: feeds::waiting(app),
         postgres_seconds,
         redis_seconds: store.map(|s| s.seconds),
         redis_bytes: store.and_then(|s| s.bytes),

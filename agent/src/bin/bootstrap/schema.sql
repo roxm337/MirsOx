@@ -181,3 +181,9 @@ CREATE TABLE IF NOT EXISTS rule_trials (
     token text NOT NULL, ends bigint NOT NULL, rules jsonb NOT NULL
 );
 ALTER TABLE rule_trials ADD COLUMN IF NOT EXISTS canary boolean NOT NULL DEFAULT false;
+
+-- Legitimate clients that an IP list named. The address stays out, as in traffic.
+CREATE TABLE IF NOT EXISTS feed_reports (
+    site text NOT NULL, source text NOT NULL, at timestamptz NOT NULL DEFAULT now(), client text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS feed_reports_client ON feed_reports(site,source,client);
