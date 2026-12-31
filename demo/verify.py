@@ -208,7 +208,13 @@ def run():
         and rule["severity"] == 2
         for rule in crs["rules"]
     ), crs
-    assert all(set(r) == {"id", "severity", "category"} for r in crs["rules"])
+    # Operators see the name of a matched field. Viewers do not, and nobody sees a value.
+    parts = {"id", "severity", "category"}
+    assert all(set(r) - {"fields"} == parts for r in crs["rules"]), crs
+    named = {field for r in crs["rules"] for field in r.get("fields", ())}
+    assert named and all(re.fullmatch(r"[\w.\[\]-]{1,100}", f) for f in named), named
+    public = api("shop/events?reason=inspection", auth="viewer")["events"][0]["crs"]
+    assert all(set(r) == parts for r in public["rules"]), public
     assert all(e["crs"] is None for e in api("shop/events?reason=bots")["events"])
     assert inspection["crs_strikes"] == 1
     assert (
@@ -225,6 +231,7 @@ def run():
     assert after["events"][0]["seq"] < events["events"][0]["seq"]
     visible = api("shop/events", auth="viewer")["events"]
     assert all(e["address"] is None for e in visible)
+    assert '"fields"' not in json.dumps(visible)
     assert "private-test-marker" not in json.dumps(visible)
     ref = inspection["client"]
     client_path = "shop/clients/" + ref

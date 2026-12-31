@@ -95,6 +95,12 @@ def run():
     request("sites/community", token)
     request("sites/community/bans", token, expected=403)
     request("sites/community/thresholds", token, "PUT", {}, 403)
+    # IP lists apply to every site, so one site is not enough to decide about them.
+    decision = {"action": "suspend", "note": "Check"}
+    request("feeds", token)
+    request("feeds/cins", token, "POST", decision, 403)
+    everywhere = login(credentials("owner", "shop:operator", "community:operator"))
+    request("feeds/cins", everywhere, "POST", decision, 409)
     request(
         "sites/shop/bans", token, "POST", {"address": "192.0.2.1", "seconds": 60}, 204
     )
@@ -118,6 +124,7 @@ def run():
         "resources",
         "databases",
         "sites/shop/audit",
+        "feeds/cins",
     ]:
         request(path, viewer, expected=403)
     request("sites/community", viewer, "PUT", {}, 403)

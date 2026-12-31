@@ -1,0 +1,7 @@
+# IP lists on, with their publishers out of reach. The checks bring their own lists.
+services:
+  control:
+    extra_hosts:
+      - "cinsscore.com:127.0.0.1"
+      - "lists.blocklist.de:127.0.0.1"
+      - "raw.githubusercontent.com:127.0.0.1"

@@ -29,13 +29,19 @@ class Stack:
         self.admin = int(compose("port", "control", "8000").split(":")[-1])
 
     def api(self, path="", method="GET", data=None, expected=200, site="shop"):
+        return self.root(f"/v1/sites/{site}{path}", method, data, expected)
+
+    def root(self, path, method="GET", data=None, expected=200, token=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.admin, timeout=5)
         try:
             conn.request(
                 method,
-                f"/v1/sites/{site}{path}",
+                path,
                 json.dumps(data) if data else None,
-                {"Content-Type": JSON, "Authorization": "Bearer " + self.token},
+                {
+                    "Content-Type": JSON,
+                    "Authorization": "Bearer " + (token or self.token),
+                },
             )
             res = conn.getresponse()
             body = json.loads(res.read() or b"null")
@@ -62,10 +68,12 @@ class Stack:
         finally:
             conn.close()
 
-    def publish(self, exceptions, site="shop", wait="applied", expected=200):
+    def publish(
+        self, exceptions, site="shop", wait="applied", expected=200, observe=()
+    ):
         state = self.api(site=site)
         policy = state["policy"]
-        policy["crs"] = {"exceptions": exceptions}
+        policy["crs"] = {"exceptions": exceptions, "observe": list(observe)}
         for quota in policy["quotas"].values():
             quota.update(requests=10000, seconds=1)
         change = {"expected_revision": state["revision"], "policy": policy}
@@ -93,6 +101,12 @@ def exception(field, path="/api/comment", rule=942100, seconds=3600):
         "owner": "sam",
         "reason": "Arabic comments",
     }
+
+
+def observe(route=None, seconds=3600):
+    found = exception("text", seconds=seconds)
+    found = {key: found[key] for key in ("until", "owner", "reason")}
+    return {**found, "route": route} if route else found
 
 
 def running():
@@ -273,6 +287,86 @@ def ends(stack):
     print("An exception ends on time with the console switched off", flush=True)
 
 
+ATTACK = {"items": [{"note": "1' UNION SELECT password FROM users-- "}]}
+
+
+def observed(stack):
+    """One route records what CRS would block. Everything else keeps blocking."""
+    for wrong in (
+        [observe("missing")],
+        [observe("login", 8 * 86400)],
+        [observe("login"), observe("login")],
+        [{**observe(), "owner": ""}],
+        [{**observe(), "mode": "off"}],
+    ):
+        stack.publish([], observe=wrong, expected=422)
+    assert stack.post("/login", ATTACK) == 403
+    stack.publish([], observe=[observe("login")])
+    for path, site, status in (
+        ("/login", "shop", 200),
+        ("/", "shop", 403),
+        ("/loginx", "shop", 403),
+        ("/login", "community", 403),
+        ("/_waf_verify", "shop", 403),
+    ):
+        assert stack.post(path, ATTACK, site) == status, (path, site)
+    assert stack.post("/login", '{"broken') == 200
+    assert stack.post("/", '{"broken') == 400
+
+    def passed(token=None):
+        query = "/v1/sites/shop/events?action=observed&reason=inspection"
+        return stack.root(query, token=token)["events"]
+
+    eventually(lambda: len(passed()) == 2)
+    broken, attack = passed()
+    assert broken["crs"]["blocking_rule"] == 200002, broken["crs"]
+    crs = attack["crs"]
+    assert (crs["blocking_rule"], crs["observed"]) == (949110, True), crs
+    assert (attack["status"], attack["crs_strikes"]) == (200, None), attack
+    rule = next(r for r in crs["rules"] if r["id"] == 942100)
+    assert rule["fields"] == ["json.items[].note"], rule
+    assert "UNION" not in json.dumps(attack)
+    viewer = (ROOT / ".runtime/viewer_token").read_text().strip()
+    assert "fields" not in json.dumps(passed(viewer))
+
+    def summed(token=None):
+        rows = stack.root("/v1/sites/shop/inspection?window=1h", token=token)
+        return [r for r in rows if r["rule"] == 942100 and r["route"] == "login"]
+
+    # The first attack was blocked, the second one observed.
+    row = summed()[0]
+    assert (row["blocked"], row["observed"]) == (1, 1), row
+    assert row["field"] == "json.items[].note" and summed(viewer)[0]["field"] is None
+    # The field from the evidence works as an exception.
+    stack.publish([exception("json.items[].note", "/login")])
+    assert stack.post("/login", {"items": [{"note": ARABIC}]}) == 200
+    audit = [(r["operation"], r["subject"]) for r in stack.api("/audit")]
+    for operation in ("CRS observation started", "CRS observation ended"):
+        assert (operation, "Route login") in audit, audit
+    print("CRS observes one route, records it and blocks elsewhere", flush=True)
+
+
+def observation_ends(stack):
+    """ModSecurity itself ends an observation of the whole site."""
+    stack.publish([], observe=[observe(seconds=25)])
+    end = stack.api()["policy"]["crs"]["observe"][0]["until"]
+    for path in ("/login", "/"):
+        assert stack.post(path, ATTACK) == 200, path
+    # Visitors must never reach the verification endpoint around CRS.
+    assert stack.post("/_waf_verify", ATTACK) == 403
+    assert stack.post("/", ATTACK, "community") == 403
+    compose("stop", "-t", "2", "control")
+    time.sleep(max(0, end - time.time()) + 1.5)
+    for path in ("/login", "/"):
+        assert stack.post(path, ATTACK) == 403, path
+    assert stack.post("/", {"text": "hello"}) == 200
+    compose("up", "--no-build", "-d", "--no-recreate", "--wait")
+    stack.locate()
+    stack.publish([])
+    assert "crs" not in stack.api()["policy"]
+    print("An observation ends on time with the console switched off", flush=True)
+
+
 def run(*checks):
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -290,4 +384,12 @@ def run(*checks):
 
 
 if __name__ == "__main__":
-    run(narrow, conflicting_hosts, refused_input, without_interruption, ends)
+    run(
+        narrow,
+        conflicting_hosts,
+        refused_input,
+        without_interruption,
+        ends,
+        observed,
+        observation_ends,
+    )
