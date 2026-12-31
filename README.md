@@ -82,7 +82,7 @@ flowchart LR
 3. The **collector** stores a redacted event. If the database is down, it keeps events on disk and adds them later. It also reports requests that were never recorded.
 4. The **console** publishes signed policies, which the agent loads without a restart.
 
-MirsOx never sends a visitor's IP address to a list provider. Request bodies, queries, cookies and authorization headers are never stored.
+MirsOx never sends a visitor's IP address to a list provider. Request bodies, queries, cookies and authorization headers are never stored. When a CRS rule matches a form or JSON field, only the name of that field is kept, for operators.
 
 ## Guides
 

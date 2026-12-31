@@ -71,6 +71,7 @@ const pair = (key, value) =>
   `<div class="row"><span class="muted">${h(key)}</span><b>${h(value)}</b></div>`;
 const routeName = (id) =>
   site.routes.find((r) => r.id === id)?.path || (id === "-" ? "Unmatched" : id);
+const plural = (n, word) => num(n) + " " + word + (n === 1 ? "" : "s");
 const path = (suffix) => `sites/${site.id}${suffix}`;
 const eventQuery = (limit = 30) =>
   new URLSearchParams({
@@ -280,32 +281,47 @@ function crsEvidence(e) {
     "Info",
     "Debug",
   ];
-  const { score, blocking_rule, rules } = e.crs;
+  const { score, blocking_rule, rules, response, observed } = e.crs;
   const strikes =
     e.crs_strikes == null
       ? ""
       : pair("Confirmed blocks in 15 min", num(e.crs_strikes)) +
         '<p class="muted">For this client and site, ending at this request.</p>';
+  const note = observed
+    ? `CRS would have blocked this ${response ? "response" : "request"}. It only observes this route, so the ${response ? "visitor received it" : "application received it"}.`
+    : response
+      ? "The application answered, and CRS stopped the response. The visitor may have received part of it. This does not count toward automatic bans."
+      : "";
+  const fixable = rules.filter(
+    (r) => operator && !response && r.id >= 911000 && r.id <= 944999,
+  );
+  const exceptions = fixable
+    .flatMap((r) => (r.fields || []).map((f) => [r.id, f]))
+    .map(
+      ([id, f]) =>
+        `<div class="row"><span class="mono">${h(id)} · ${h(f)}</span><button type="button" data-except="${h(id)}" data-field="${h(f)}" data-route="${h(e.route)}">Create exception</button></div>`,
+    )
+    .join("");
   return `<section class="crsEvidence">
     <h3>OWASP CRS evidence</h3>
-    ${e.crs.response ? "<p>The application answered, and CRS stopped the response. The visitor may have received part of it. This does not count toward automatic bans.</p>" : ""}
-    ${pair(e.crs.response ? "Outbound anomaly score" : "Inbound anomaly score", score)}
-    ${pair("Blocking rule", blocking_rule)}
-    ${strikes}
+    ${note ? `<p>${note}</p>` : ""}
+    ${score == null ? "" : pair(response ? "Outbound anomaly score" : "Inbound anomaly score", score)}
+    ${pair(observed ? "Rule that would have blocked" : "Blocking rule", blocking_rule)}
+    ${observed ? "" : strikes}
     ${
       rules.length
         ? table(
-            ["Rule", "Category", "Severity"],
+            operator ? ["Rule", "Category", "Severity", "Field"] : ["Rule", "Category", "Severity"],
             rules.map(
               (r) =>
-                `<tr><td class="mono">${h(r.id)}</td><td>${h(r.category)}</td><td>${h(severity[r.severity])}</td></tr>`,
+                `<tr><td class="mono">${h(r.id)}</td><td>${h(r.category)}</td><td>${h(severity[r.severity])}</td>${operator ? `<td class="mono wrap">${h(r.fields?.join(", ") || "—")}</td>` : ""}</tr>`,
             ),
           )
         : '<p class="muted">Individual rule details unavailable.</p>'
     }
+    ${exceptions && `<details><summary>Correct a false block</summary>${exceptions}</details>`}
   </section>`;
 }
-
 function botAnalytics({ groups }) {
   const total = groups.reduce((sum, g) => sum + g.total, 0);
   const unlisted = groups.find((g) => g.source === "unlisted")?.total || 0;
@@ -359,7 +375,19 @@ function ipEvidence({ address, intel, ban_seconds }) {
      : "<p>Current IP intelligence unavailable.</p>"
  }
  </section>
- ${ban_seconds === 0 ? `<button class="danger" data-ban="${h(address)}">Ban IP</button>` : ""}`;
+ <div class="cluster">${ban_seconds === 0 ? `<button class="danger" data-ban="${h(address)}">Ban IP</button>` : ""}
+ ${intel?.sources.length ? `<button data-mistake="${h(address)}" data-lists="${h(JSON.stringify(intel.sources))}">Report a wrong match</button>` : ""}</div>`;
+}
+function mistakeForm({ mistake, lists }) {
+  const sources = Object.fromEntries(JSON.parse(lists).map((s) => [s.id, s.label]));
+  drawer(
+    "Report a wrong match",
+    `<form id="mistakeForm" class="stack" data-address="${h(mistake)}">
+ <p>Record that a list names a legitimate client of ${h(site.host)}. This helps you judge the list and changes no traffic. The address is not stored. To let this client through, add a filter exception under Security policies.</p>
+ <label>List<select name="source">${options(sources)}</select></label>
+ <label>What is wrong?<input name="note" required maxlength="240"></label>
+ <button class="primary">Report</button></form>`,
+  );
 }
 async function investigate(reference) {
   const c = await api(path("/clients/" + encodeURIComponent(reference)));
@@ -515,31 +543,47 @@ function feedList(data) {
   const cadence = (seconds) =>
     seconds < 3600 ? seconds / 60 + " min" : seconds / 3600 + " h";
   const when = (t) => (t ? stamp(t * 1000) : "—");
+  const { matches, reports } = data.usage;
   const rows = items
     .filter(([, s]) => !selected || s.group === selected)
     .map(([key, s]) => {
+      const { held, suspended, pinned } = s.review || {};
+      const waiting = held && !held.rejected;
       const state = !s.enabled
         ? "Disabled"
-        : s.active
-          ? s.error
-            ? "Cached"
-            : "Active"
-          : s.fresh
-            ? "Unconfirmed"
-            : s.updated
-              ? "Expired"
+        : suspended
+          ? "Suspended"
+          : s.active
+            ? waiting
+              ? "Held"
               : s.error
-                ? "Unavailable"
-                : "Pending";
+                ? "Cached"
+                : pinned
+                  ? "Restored"
+                  : "Active"
+            : s.fresh
+              ? "Unconfirmed"
+              : s.updated
+                ? "Expired"
+                : s.error
+                  ? "Unavailable"
+                  : "Pending";
       const mode = snapshot.policy.filters[s.group];
+      const used = matches?.sources?.[key];
+      const unique =
+        s.quality && s.ranges
+          ? Math.round((s.quality.unique / s.ranges) * 100) + "% unique"
+          : "—";
       return `<tr><td><b>${h(s.label)}</b><small>${h(groups[s.group])} · ${h(key)}</small></td>
-      <td>${badge(!s.enabled ? "off" : s.active && !s.error ? "ok" : "warning", state)}
-      ${s.error ? `<small>${h(s.error)}</small>` : ""}</td>
-      <td>${num(s.ranges)}</td>
+      <td>${badge(!s.enabled || suspended ? "off" : s.active && !s.error && !waiting ? "ok" : "warning", state)}
+      ${s.error ? `<small>${h(s.error)}</small>` : waiting ? "<small>New version needs review</small>" : ""}</td>
+      <td>${num(s.ranges)}<small>${unique}</small></td>
+      <td>${s.group === "bots" ? "—" : matches ? num(used?.matched ?? 0) : "Unknown"}<small>${reports[key] ? plural(reports[key], "mistake") + " reported" : ""}</small></td>
       <td title="Last change to ranges · ${when(s.changed)}">${when(s.updated)}
       <small>${s.published ? "Source · " + when(s.published) : "Changed · " + when(s.changed)}</small></td>
-      <td>${when(s.next_check)}<small>${cadence(s.interval)} interval</small></td>
-      <td>${badge(mode === "block" ? "blocked" : mode === "observe" ? "observed" : "off", mode)}</td></tr>`;
+      <td>${suspended ? "Not checked" : when(s.next_check)}<small>${cadence(s.interval)} interval</small></td>
+      <td>${badge(mode === "block" ? "blocked" : mode === "observe" ? "observed" : "off", mode)}</td>
+      <td><button data-feed="${h(key)}">Details</button></td></tr>`;
     });
   return `<section class="card tableCard feedPanel"><div class="bar"><h2>Reputation sources</h2>
     ${badge(enabled.length && active.length === enabled.length && !active.some(([, s]) => s.error) ? "ok" : "warning", enabled.length ? active.length + " of " + enabled.length + " loaded" : "Downloads disabled")}</div>
@@ -549,8 +593,114 @@ function feedList(data) {
         .map(([k, v]) => category(k, v))
         .join("")
     }</div>
-    ${table(["Source", "Agent status", "Ranges", "Last verified", "Next check", "Site policy"], rows)}</section>
-    <p>Active sources are confirmed by the agent. Cached sources still apply while the download retries. Counts can overlap. A site policy can observe or ignore matches even when the source is active.</p>`;
+    ${table(["Source", "Agent status", "Ranges", "Matches here", "Last verified", "Next check", "Site policy", ""], rows)}</section>
+    <p>Active sources are confirmed by the agent. Cached sources still apply while the download retries. Matches count requests to this site${matches ? " since " + when(matches.since) : ""}, up to the first filter that blocks. A site policy can observe or ignore matches even when the source is active.</p>`;
+}
+const holdReasons = {
+  growth: "It has far more entries.",
+  coverage: "It covers far more addresses.",
+  shrinkage: "It lost most of its entries.",
+  replacement: "Almost none of the former entries are left.",
+};
+// Everyone who operates every site can decide about a list. The server checks this again.
+const decides = () => session.activity;
+function feedDetails(key, data) {
+  const s = data.sources[key],
+    q = s.quality,
+    used = data.usage.matches?.sources?.[key],
+    { held, versions = [], pinned, suspended } = s.review || {};
+  const when = (t) => (t ? stamp(t * 1000) : "—");
+  const share = (n) =>
+    num(n) + (s.ranges ? " · " + Math.round((n / s.ranges) * 100) + "%" : "");
+  const covered = q
+    ? [
+        q.v4_addresses && num(q.v4_addresses) + (q.v4_addresses === 1 ? " IPv4 address" : " IPv4 addresses"),
+        q.v6_networks && plural(q.v6_networks, "IPv6 /64 network"),
+      ]
+        .filter(Boolean)
+        .join(", ") || "None"
+    : "Unknown";
+  const overlap = Object.entries(q?.overlap || {}).sort((a, b) => b[1] - a[1]);
+  const act = (action, label, version = "", kind = "") =>
+    `<button type="button" class="${kind}" data-decide="${action}" data-source="${h(key)}" data-of="${h(version)}">${label}</button>`;
+  const impact = (version) =>
+    `<button type="button" data-impact="${h(version)}" data-source="${h(key)}">Check recent clients</button>`;
+  const c = held?.change;
+  return `<div class="stack">
+    ${
+      suspended
+        ? `<section class="stack"><h3>Suspended</h3><p>Since ${when(suspended)} this list applies on no site and is not checked.</p>
+        ${decides() ? act("resume", "Resume this list", "", "primary") : ""}</section>`
+        : ""
+    }
+    ${pinned ? `<section class="stack"><h3>Former version restored</h3><p>New downloads start again ${when(pinned)}.</p>${decides() ? act("resume", "Check for a new version now") : ""}</section>` : ""}
+    ${
+      held
+        ? `<section class="stack"><h3>${held.rejected ? "Rejected version" : "New version held"}</h3>
+        <p>${held.reasons.map((r) => holdReasons[r]).join(" ")} The former list ${s.expires * 1000 > Date.now() ? "applies until " + when(s.expires) : "has expired, so this list applies nowhere"}. A normal download ends this by itself.</p>
+        <div>${pair("Found", when(held.since))}${pair("Entries", num(c.before) + " → " + num(c.after))}${pair("Former entries still covered", num(c.kept))}${pair("New entries", num(c.added))}
+        ${c.v4_before || c.v4_after ? pair("IPv4 addresses", num(c.v4_before) + " → " + num(c.v4_after)) : ""}${c.v6_before || c.v6_after ? pair("IPv6 /64 networks", num(c.v6_before) + " → " + num(c.v6_after)) : ""}</div>
+        <div class="cluster">${impact(held.id)}${decides() ? act("accept", "Accept new version", held.id, "primary") + (held.rejected ? "" : act("reject", "Keep former list", held.id)) : ""}</div>
+        <div data-result="${h(held.id)}" aria-live="polite"></div></section>`
+        : ""
+    }
+    <section><h3>Quality</h3>
+    ${pair("Coverage", covered)}
+    ${q ? pair("On no other " + s.group + " list", share(q.unique)) + pair("Confirmed by another publisher", share(q.confirmed)) : ""}
+    ${s.group === "bots" ? "" : pair("Requests matched on this site", used ? num(used.matched) + " · " + num(used.alone) + " by this list alone" : data.usage.matches ? "0" : "Unknown")}
+    ${pair("Mistakes reported on this site", num(data.usage.reports[key] || 0))}
+    ${
+      overlap.length
+        ? `<details><summary>Overlap with other lists</summary>${overlap.map(([id, n]) => pair(data.sources[id].label + (s.includes.includes(id) ? " · republished here" : data.sources[id].includes.includes(key) ? " · republishes this" : ""), share(n))).join("")}</details>`
+        : ""
+    }
+    ${q && s.ranges ? `<details><summary>Entry sizes</summary>${Object.entries(q.prefixes).map(([size, n]) => pair(size, num(n))).join("")}</details>` : ""}</section>
+    <section><h3>Origin</h3>
+    ${pair("Publisher", s.publisher)}
+    ${pair("License", s.license || "None stated. Check the terms of the publisher")}
+    ${s.includes.length ? pair("Republishes", s.includes.map((id) => data.sources[id].label).join(", ")) : ""}
+    <p><a href="${h(s.home)}" target="_blank" rel="noopener noreferrer">About this list</a></p></section>
+    ${
+      versions.length
+        ? `<section class="stack"><h3>Former versions</h3>${versions
+            .map(
+              (v) =>
+                `<div class="row"><div>${num(v.ranges)} entries<small>Replaced ${when(v.retired)}</small></div><div class="cluster">${impact(v.id)}${decides() ? act("restore", "Restore", v.id) : ""}</div></div><div data-result="${h(v.id)}" aria-live="polite"></div>`,
+            )
+            .join("")}</section>`
+        : ""
+    }
+    ${decides() && s.enabled && !suspended ? `<section class="stack"><h3>Suspend</h3><p>Stop using this list on every site, for example when it names your customers.</p>${act("suspend", "Suspend this list", "", "danger")}</section>` : ""}
+  </div>`;
+}
+const decisions = {
+  accept: ["Accept new version", "The new version applies on every site at once."],
+  reject: ["Keep former list", "The former list applies until it expires. You are asked again only if the publisher sends something else."],
+  restore: ["Restore former version", "This version applies on every site and stays for a day. After that, downloads start again."],
+  suspend: ["Suspend this list", "The list applies on no site until someone resumes it. This also holds after a restart."],
+  resume: ["Resume downloads", "The list is checked again now."],
+};
+function decisionForm({ decide, source, of }) {
+  const [title, effect] = decisions[decide];
+  drawer(
+    title,
+    `<form id="feedDecision" class="stack" data-action="${h(decide)}" data-source="${h(source)}" data-of="${h(of)}">
+    <p><b>${h(records.sources[source].label)}</b> · ${effect}</p>
+    <label>Reason<input name="note" required maxlength="240"></label>
+    <button class="primary">${title}</button></form>`,
+  );
+}
+async function feedImpact({ impact, source }) {
+  const output = document.querySelector(`[data-result="${CSS.escape(impact)}"]`);
+  output.textContent = "Comparing…";
+  try {
+    const r = await api(path(`/feeds/${source}/preview?version=${impact}`));
+    output.textContent = r.clients
+      ? `Of ${plural(r.clients, "client")} seen on this site in the last hour, ${num(r.added)} would newly match and ${num(r.removed)} would no longer match.`
+      : "No clients were seen on this site in the last hour.";
+  } catch (err) {
+    output.textContent = "Comparison unavailable. " + err.message;
+  }
 }
 const causes = {
   not_received: "Never reached the collector",
@@ -780,7 +930,7 @@ function health(o, s, { feeds, resources, databases }) {
  ${check("Rust agent", s.agent_revision === s.revision, "Active revision " + (s.agent_revision ?? "unknown") + " / desired " + s.revision)}
  ${check("CRS exceptions", s.exceptions?.state === "applied", { applied: "Confirmed by the gateway", failed: "Refused by the gateway. The former ones still apply", pending: "Waiting for the gateway" }[s.exceptions?.state] || "No recent report")}
  ${check("Event collector", o.health?.collecting, "Last heartbeat · " + stamp(o.health?.beat))}
- ${check("Reputation feeds", active === rows.length && !rows.some((s) => s.error), rows.length ? active + " of " + rows.length + " loaded" + (rows.some((s) => s.error) ? " · Refresh delayed" : "") : "Downloads disabled")}</section>
+ ${check("Reputation feeds", active === rows.length && !rows.some((s) => s.error), rows.length ? active + " of " + rows.length + " loaded" + (rows.some((s) => s.error) ? " · Refresh delayed" : "") + (feeds.waiting.length ? " · " + feeds.waiting.length + " held for review" : "") : "Downloads disabled")}</section>
  <section class="card settings">${heading("Site configuration", site.host)}
  ${pair("Display name", s.profile?.name || site.host)}${pair("Responsible team", s.profile?.team || "Unassigned")}
  ${operator ? `<button id="editSite" data-revision="${s.profile?.revision || 0}" data-name="${h(s.profile?.name || "")}" data-team="${h(s.profile?.team || "")}">Edit site profile</button>` : ""}
@@ -835,7 +985,7 @@ function exceptionStatus(s) {
 function exceptionEditor(e) {
   const month = Math.floor(Date.now() / 1000) + 30 * 86400;
   const until = new Date((e?.until || month) * 1000).toISOString().slice(0, 19);
-  const ended = e && e.until * 1000 <= Date.now();
+  const ended = e?.until && e.until * 1000 <= Date.now();
   return `<article class="ruleRow exceptionRow">
     <div class="bar">
       <strong>Exception <span class="ruleNumber"></span>${ended ? " · Ended" : ""}</strong>
@@ -893,6 +1043,106 @@ $("app").addEventListener("click", (e) => {
   dirty = true;
   syncExceptions();
 });
+// A route that CRS only observes. The gateway ends this by itself.
+function observationEditor(o) {
+  const until = new Date((o?.until || Math.floor(Date.now() / 1000) + 86400) * 1000)
+    .toISOString()
+    .slice(0, 19);
+  const ended = o && o.until * 1000 <= Date.now();
+  const routes = {
+    "": "All routes",
+    ...Object.fromEntries(site.routes.map((r) => [r.id, r.path + " · " + r.id])),
+  };
+  return `<article class="ruleRow observationRow">
+    <div class="bar">
+      <strong>Observation <span class="ruleNumber"></span>${ended ? " · Ended" : ""}</strong>
+      ${operator ? '<button type="button" data-observation="remove">Remove</button>' : ""}
+    </div>
+    <div class="ruleGrid">
+      <label>Route<select name="observe_route">${options(routes, o?.route || "")}</select></label>
+      <label>Ends (UTC)<input type="datetime-local" step="1" name="observe_until" required value="${until}"></label>
+      <label>Owner<input name="observe_owner" required maxlength="80" value="${h(o?.owner || "")}"></label>
+      <label>Reason<input name="observe_reason" required maxlength="240" value="${h(o?.reason || "")}"></label>
+    </div>
+  </article>`;
+}
+function observationPanel(list = []) {
+  return `<section class="card settings rulePanel">
+ <div class="bar"><h2>CRS observation</h2>
+ ${operator ? '<button type="button" data-observation="add" id="addObservation">Observe a route</button>' : ""}</div>
+ <p>Record what CRS would block on a route and let it reach your application. This includes real attacks and malformed requests. Bans, quotas, firewall rules and network filters still apply. An observation ends within 7 days, and CRS then blocks again by itself.</p>
+ <div id="observationList">${list.map(observationEditor).join("")}</div>
+ </section>`;
+}
+function readObservations() {
+  return Array.from(document.querySelectorAll(".observationRow"), (row) => {
+    const value = (key) => row.querySelector(`[name="observe_${key}"]`).value.trim();
+    return {
+      ...(value("route") ? { route: value("route") } : {}),
+      until: Date.parse(value("until") + "Z") / 1000,
+      owner: value("owner"),
+      reason: value("reason"),
+    };
+  });
+}
+function observationSummary(o) {
+  if (!o) return "None";
+  const end = new Date(o.until * 1000).toISOString();
+  return [o.route || "All routes", "until " + end, "Owner " + o.owner, o.reason].join(" · ");
+}
+function observing(s) {
+  return (s.policy.crs?.observe || []).filter((o) => o.until * 1000 > Date.now());
+}
+$("app").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-observation]");
+  if (!btn || !operator || busy) return;
+  if (btn.dataset.observation === "add") {
+    $("observationList").insertAdjacentHTML("beforeend", observationEditor());
+    $("observationList").lastElementChild.querySelector("select").focus();
+  } else btn.closest(".observationRow").remove();
+  dirty = true;
+});
+function inspectionPanel(rows) {
+  const button = (r, field) =>
+    operator && r.rule >= 911000 && r.rule <= 944999 && field
+      ? `<button type="button" data-except="${h(r.rule)}" data-field="${h(field)}" data-route="${h(r.route)}">Add exception</button>`
+      : "";
+  return `<section class="card tableCard"><div class="bar"><div><h2>CRS matches</h2><small>Last 7 days on this site</small></div>
+ <button type="button" data-observed="1">Would have blocked</button></div>
+ ${
+   rows.length
+     ? table(
+         ["Rule", "Route", "Field", "Blocked", "Would have blocked", "Clients", "Last", ""],
+         rows.map(
+           (r) =>
+             `<tr><td class="mono">${h(r.rule)}<small>${h(r.category)}</small></td><td class="mono">${h(routeName(r.route))}</td><td class="mono wrap">${h(r.field || "—")}</td><td>${num(r.blocked)}</td><td>${num(r.observed)}</td><td>${num(r.clients)}</td><td>${stamp(r.last)}</td><td>${button(r, r.field)}</td></tr>`,
+         ),
+       )
+     : empty("policies", "CRS matched nothing in this period.")
+ }</section>`;
+}
+// Open the policy with a filled-in exception. Nothing changes until it is published.
+let pendingException;
+function startException({ except, field, route }) {
+  const found = site.routes.find((r) => r.id === route);
+  const below = found?.path.replace(/[/]$/, "") || "/";
+  const entry = { rule: Number(except), field, path: below };
+  if (page === "policies" && $("exceptionList")) return addException(entry);
+  pendingException = entry;
+  go("policies");
+}
+function addException(entry) {
+  if ($("exceptionList").children.length >= 20)
+    return toast("This site already has 20 exceptions.");
+  $("drawer").close();
+  $("exceptionList").insertAdjacentHTML("beforeend", exceptionEditor(entry));
+  const row = $("exceptionList").lastElementChild;
+  row.scrollIntoView({ block: "center" });
+  row.querySelector('[name="exception_path"]').focus();
+  dirty = true;
+  syncExceptions();
+  toast("Narrow the path, then add an owner and a reason.");
+}
 let crawlerOptions = {};
 function ruleEditor(r = {}) {
   const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -1192,7 +1442,8 @@ function policies(s) {
      ]) => `<div class="row"><div><h3>${label}</h3></div><select id="mode-${id}" aria-label="${label}">${options({ block: "Block", observe: "Observe", off: "Off" }, p.filters[id])}</select></div>
  <details><summary>Custom ranges (${p.networks[id]?.length || 0})</summary><label>One IP address or CIDR per line<textarea id="nets-${id}" spellcheck="false" placeholder="192.0.2.0/24">${h(p.networks[id]?.join("\n"))}</textarea></label></details>`,
    )
-   .join("")}</section>
+   .join("")}
+ <div class="row"><div><h3>Malicious IP confirmations</h3><small>Below this, a match is only observed</small></div><select id="confirmations" aria-label="Publishers that must list an address">${options({ 1: "1 publisher", 2: "2 publishers", 3: "3 publishers" }, String(p.confirmations || 1))}</select></div></section>
  <section class="card settings">${heading("Route limits", "Rolling quotas per IPv4 address or IPv6 /64 across all methods.")}
  ${site.routes
    .map(
@@ -1211,16 +1462,24 @@ function policies(s) {
  <p>All conditions in a rule must match. Blocks take priority. Otherwise, the first matching rule applies.</p>
  <div id="ruleList">${(p.rules || []).map(ruleEditor).join("")}</div>
  </section>
- ${exceptionPanel(p.crs?.exceptions)}</fieldset>
+ ${exceptionPanel(p.crs?.exceptions)}
+ ${observationPanel(p.crs?.observe)}</fieldset>
+ ${inspectionPanel(s.inspection)}
  ${operator ? '<section class="bar card"><small>Publish creates a new revision. Previous versions are available in history.</small><div class="cluster"><button type="button" data-page="policies">Discard</button><button class="primary">Review changes</button></div></section>' : ""}
  </form>`;
 }
 function editedPolicy() {
   const p = structuredClone(snapshot.policy);
   p.rules = readRules();
-  const exceptions = readExceptions();
-  if (exceptions.length) p.crs = { exceptions };
-  else delete p.crs;
+  const exceptions = readExceptions(),
+    observe = readObservations();
+  p.crs = {};
+  if (exceptions.length) p.crs.exceptions = exceptions;
+  if (observe.length) p.crs.observe = observe;
+  if (!Object.keys(p.crs).length) delete p.crs;
+  const confirmations = Number($("confirmations").value);
+  if (confirmations > 1) p.confirmations = confirmations;
+  else delete p.confirmations;
   const duration = $("attackDuration").value;
   const seconds = { short: 900, hour: 3600, extended: 14400 }[duration];
   const routes = Array.from(
@@ -1291,6 +1550,17 @@ function differences(old, p) {
     if (before !== after)
       rows.push(pair("CRS exception " + (i + 1), before + " → " + after));
   }
+  const watched = old.crs?.observe || [],
+    watch = p.crs?.observe || [];
+  for (let i = 0; i < Math.max(watched.length, watch.length); i++) {
+    const before = observationSummary(watched[i]),
+      after = observationSummary(watch[i]);
+    if (before !== after)
+      rows.push(pair("CRS observation " + (i + 1), before + " → " + after));
+  }
+  const publishers = (v) => plural(v.confirmations || 1, "publisher");
+  if (publishers(old) !== publishers(p))
+    rows.push(pair("Malicious IP confirmations", publishers(old) + " → " + publishers(p)));
   for (const [id, label] of Object.entries(labels)) {
     if (old.filters[id] !== p.filters[id])
       rows.push(pair(label, old.filters[id] + " → " + p.filters[id]));
@@ -1761,11 +2031,15 @@ function pageRequest() {
         databases,
       }));
     case "policies":
-      return Promise.all([api("feeds"), api(path("/trial"))]).then(
-        ([feeds, trial]) => ({ ...feeds, trial }),
-      );
+      return Promise.all([
+        api("feeds"),
+        api(path("/trial")),
+        api(path("/inspection?window=7d")),
+      ]).then(([feeds, trial, inspection]) => ({ ...feeds, trial, inspection }));
     case "feeds":
-      return api("feeds");
+      return Promise.all([api("feeds"), api(path("/feeds"))]).then(
+        ([feeds, usage]) => ({ ...feeds, usage }),
+      );
     default:
       return null;
   }
@@ -1844,6 +2118,10 @@ async function refresh(background = false) {
         "Gateway or policy readiness is unconfirmed. Review System health.",
       );
     problems.push(...exceptionNotice(s));
+    for (const o of observing(s))
+      problems.push(
+        `CRS only observes ${o.route ? "route " + o.route : "every route"} until ${stamp(o.until * 1000)}. Attacks that it recognizes reach the application.`,
+      );
     if (s.certificate_ends && s.certificate_ends * 1000 < Date.now() + 14 * 86400000)
       problems.push(
         "The certificate of this site ends " + stamp(s.certificate_ends * 1000) + ". Install a new one.",
@@ -1920,10 +2198,13 @@ async function refresh(background = false) {
             ]),
         );
         s.trial = data.trial;
+        s.inspection = data.inspection;
         view.innerHTML = policies(s);
         refreshTrial(s.trial);
         syncRuleButtons();
         syncExceptions();
+        if (pendingException && operator) addException(pendingException);
+        pendingException = null;
         break;
       case "bans":
         view.innerHTML = bans(records);
@@ -2141,6 +2422,24 @@ document.addEventListener("submit", (event) => {
         );
         break;
       }
+      case "feedDecision": {
+        const { action, source, of } = f.dataset;
+        const body = { action, note: data.note };
+        if (of) body.version = of;
+        await api("feeds/" + source, "POST", body);
+        $("drawer").close();
+        toast("Decision saved. The agent loads the list within seconds.");
+        await refresh();
+        break;
+      }
+      case "mistakeForm":
+        await save(
+          "/feeds/reports",
+          "POST",
+          { source: data.source, address: f.dataset.address, note: data.note },
+          "Mistake reported.",
+        );
+        break;
       case "thresholdForm":
         await save(
           "/thresholds",
@@ -2190,10 +2489,15 @@ document.addEventListener("submit", (event) => {
 });
 document.addEventListener("click", (event) => {
   const btn = event.target.closest(
-    "#editSite, #scheduleEdit, [data-country], #clearCountry, #lookupIP, #clearCrawler, button[data-investigate], button[data-crawler], button[data-request], button[data-period], #reportCsv, #reportPrint, button[data-group], button[data-page], button[data-client], button[data-ban], button[data-lift], button[data-version], button[data-reason], button[data-action], button[data-range], button[data-latency], button[data-rank], button[data-end], tr[data-event], #clearInterval, #export, #thresholds, #versions, #next, #previous",
+    "button[data-feed], button[data-decide], button[data-impact], button[data-mistake], button[data-except], #editSite, #scheduleEdit, [data-country], #clearCountry, #lookupIP, #clearCrawler, button[data-investigate], button[data-crawler], button[data-request], button[data-period], #reportCsv, #reportPrint, button[data-group], button[data-page], button[data-client], button[data-ban], button[data-lift], button[data-version], button[data-reason], button[data-observed], button[data-action], button[data-range], button[data-latency], button[data-rank], button[data-end], tr[data-event], #clearInterval, #export, #thresholds, #versions, #next, #previous",
   );
   if (!btn || busy) return;
   const d = btn.dataset;
+  if (d.feed) return drawer(records.sources[d.feed].label, feedDetails(d.feed, records));
+  if (d.decide) return decisionForm(d);
+  if (d.impact) return feedImpact(d);
+  if (d.mistake && operator) return mistakeForm(d);
+  if (d.except && operator) return startException(d);
   if (btn.id === "scheduleEdit" && operator) return editSchedule();
   if (d.country) return go("events", { country: d.country, action: "denied" });
   if (btn.id === "clearCountry") {
@@ -2254,6 +2558,10 @@ document.addEventListener("click", (event) => {
   if (d.action != null)
     return go("events", d.action ? { action: d.action } : {});
   if (d.reason) return go("events", { action: "denied", reason: d.reason });
+  if (d.observed) {
+    range = "7d";
+    return go("events", { action: "observed", reason: "inspection" });
+  }
   if (d.event) return inspect(records[Number(d.event)]);
   if (d.client) {
     range = "7d";

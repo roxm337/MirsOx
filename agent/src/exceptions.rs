@@ -1,4 +1,4 @@
-//! Hand the CRS exceptions of the signed policy to the gateway, and learn what it runs.
+//! Hand the CRS exceptions and observed routes of the signed policy to the gateway, and learn what it runs.
 //! A written file proves nothing. Only nginx itself can tell which version it has loaded.
 use mirsox_agent::atomic_write;
 use serde_json::{Value, json};
@@ -14,8 +14,16 @@ use std::{
 
 pub const FOLDER: &str = "/run/waf/crs";
 
-/// The nginx settings of each site that has exceptions.
+/// The nginx settings by file name, `shop` for a site and `shop.api` for one of its routes.
 pub type Sites = BTreeMap<String, String>;
+
+fn of<'a>(sites: &'a Sites, id: &str) -> Vec<(&'a String, &'a String)> {
+    let own = |name: &str| {
+        let rest = name.strip_prefix(id);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    sites.iter().filter(|(name, _)| own(name)).collect()
+}
 
 // The gateway reports every five seconds.
 const SILENCE: Duration = Duration::from_secs(20);
@@ -199,7 +207,7 @@ impl Exceptions {
         let failed = state.failed.as_ref() == Some(&version(sites));
         let status = |id: &String| match &state.loaded {
             _ if !heard => "unknown",
-            Some(loaded) if loaded.sites.get(id) == sites.get(id) => "applied",
+            Some(loaded) if of(&loaded.sites, id) == of(sites, id) => "applied",
             _ if failed => "failed",
             _ => "pending",
         };
@@ -298,6 +306,28 @@ mod tests {
             gateway.exceptions.loaded(version, "", gateway.at(0));
             assert_eq!(states(&two), ["pending"; 3], "{version}");
         }
+    }
+
+    #[test]
+    fn a_route_belongs_to_its_own_site() {
+        let gateway = Gateway::new();
+        let mut policy = sites("one");
+        gateway.exceptions.publish(&policy).unwrap();
+        gateway
+            .exceptions
+            .loaded(&gateway.current(), "", gateway.at(0));
+        policy.insert("blog.api".into(), "observe".into());
+        policy.insert("docs-old.api".into(), "observe".into());
+        let (states, _) = gateway.states(&policy, 0);
+        assert_eq!(states, ["applied", "pending", "applied"]);
+        gateway.exceptions.publish(&policy).unwrap();
+        gateway
+            .exceptions
+            .loaded(&gateway.current(), "", gateway.at(0));
+        assert_eq!(gateway.states(&policy, 0).0, ["applied"; 3]);
+        // The end of an observation is a change as well.
+        policy.remove("blog.api");
+        assert_eq!(gateway.states(&policy, 0).0[1], "pending");
     }
 
     #[test]

@@ -33,7 +33,7 @@ struct Evidence {
     checked: u64,
 }
 
-async fn intelligence(app: &App, ip: IpAddr) -> Option<Value> {
+async fn evidence(app: &App, ip: IpAddr) -> Option<Evidence> {
     let res = app
         .0
         .intel
@@ -45,7 +45,16 @@ async fn intelligence(app: &App, ip: IpAddr) -> Option<Value> {
         .ok()?
         .error_for_status()
         .ok()?;
-    let info: Evidence = serde_json::from_slice(&res.bytes().await.ok()?).ok()?;
+    serde_json::from_slice(&res.bytes().await.ok()?).ok()
+}
+
+/// The lists that contain an address, as the agent has them loaded.
+pub(super) async fn listed(app: &App, ip: IpAddr) -> Option<Vec<String>> {
+    Some(evidence(app, ip).await?.sources)
+}
+
+async fn intelligence(app: &App, ip: IpAddr) -> Option<Value> {
+    let info = evidence(app, ip).await?;
     let sources: Vec<_> = info
         .sources
         .iter()
@@ -75,6 +84,28 @@ pub struct Lookup {
     address: IpAddr,
 }
 
+/// The client that an address belonged to in the last hour.
+pub(super) async fn reference(
+    db: &impl deadpool_postgres::GenericClient,
+    site: &str,
+    ip: IpAddr,
+) -> Api<Option<String>> {
+    // Activity is recorded per client, which is a whole /64 for IPv6.
+    let first = mirsox_agent::client_subject(ip);
+    let last = match first {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) | u128::from(u64::MAX)).into()),
+        v4 => v4,
+    };
+    let row = db
+        .query_opt(
+            "SELECT client FROM recent_clients
+        WHERE site=$1 AND address BETWEEN $2 AND $3 AND seen>now()-interval '1 hour' ORDER BY seen DESC LIMIT 1",
+            &[&site, &first, &last],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
+}
+
 pub async fn lookup(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -86,22 +117,8 @@ pub async fn lookup(
     }
     app.site(&id)?;
     let ip = input.address.to_canonical();
-    // Activity is recorded per client, which is a whole /64 for IPv6.
-    let first = mirsox_agent::client_subject(ip);
-    let last = match first {
-        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) | u128::from(u64::MAX)).into()),
-        v4 => v4,
-    };
-    let reference = app
-        .db()
-        .await?
-        .query_opt(
-            "SELECT client FROM recent_clients
-        WHERE site=$1 AND address BETWEEN $2 AND $3 AND seen>now()-interval '1 hour' ORDER BY seen DESC LIMIT 1",
-            &[&id, &first, &last],
-        )
-        .await?
-        .map(|row| row.get::<_, String>(0));
+    let db = app.db().await?;
+    let reference = reference(&db, &id, ip).await?;
     let mut result = json!({"address":ip,"reference":reference});
     enrich(&app, &id, ip, &mut result).await;
     Ok(Json(result))

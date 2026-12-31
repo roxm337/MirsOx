@@ -186,7 +186,7 @@ pub async fn update(
     Path(id): Path<String>,
     Json(data): Json<Update>,
 ) -> Api {
-    let exceptions = data.policy.crs.exceptions.clone();
+    let crs = data.policy.crs.clone();
     let (expected_revision, policy, note) = candidate(data, app.site(&id)?)?;
     // Finish publication even if the HTTP client goes away.
     let actor = accounts::actor();
@@ -224,19 +224,28 @@ pub async fn update(
             &[&id, &format!("Revision {next}"), &note, &actor],
         )
         .await?;
-        // An exception reduces protection, so each one gets an entry of its own.
-        let changes = [
-            ("CRS exception added", &exceptions, &former.exceptions),
-            ("CRS exception removed", &former.exceptions, &exceptions),
-        ];
-        for (operation, these, those) in changes {
-            for exception in these.iter().filter(|e| !those.contains(e)) {
-                tx.execute(
-                    "INSERT INTO audit(site,operation,subject,detail,actor) VALUES($1,$2,$3,$4,$5)",
-                    &[&id, &operation, &format!("Rule {}", exception.rule), &exception.describe(), &actor],
-                )
-                .await?;
-            }
+        // These reduce protection, so each one gets an entry of its own.
+        let mut entries = Vec::new();
+        for (operation, these, those) in [
+            ("CRS exception added", &crs, &former),
+            ("CRS exception removed", &former, &crs),
+        ] {
+            let changed = these.exceptions.iter().filter(|e| !those.exceptions.contains(e));
+            entries.extend(changed.map(|e| (operation, format!("Rule {}", e.rule), e.describe())));
+        }
+        for (operation, these, those) in [
+            ("CRS observation started", &crs, &former),
+            ("CRS observation ended", &former, &crs),
+        ] {
+            let changed = these.observe.iter().filter(|o| !those.observe.contains(o));
+            entries.extend(changed.map(|o| (operation, o.scope(), o.describe())));
+        }
+        for (operation, subject, detail) in entries {
+            tx.execute(
+                "INSERT INTO audit(site,operation,subject,detail,actor) VALUES($1,$2,$3,$4,$5)",
+                &[&id, &operation, &subject, &detail, &actor],
+            )
+            .await?;
         }
         if let Err(error) = tx.commit().await {
             // The commit can succeed even if its reply was lost.

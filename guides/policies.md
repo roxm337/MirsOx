@@ -105,8 +105,8 @@ CRS sometimes reads ordinary text as an attack. Rule 942100, for example, takes 
 > An exception reduces protection. An attack that only this rule recognizes passes in that field. Fix the smallest case that you can confirm, and remove the exception when you no longer need it.
 
 1. In **Traffic explorer**, open the blocked request. Under the CRS evidence, note the matched rule and not the blocking rule 949110, which only adds up the score.
-2. Check that the text is harmless, and find the field in your application that sends it. MirsOx does not store field names or values.
-3. Go to **Security policies → CRS exceptions → Add exception**, review the change and publish it.
+2. Check that the text is harmless, and open **Correct a false block** and choose **Create exception** for its field. This opens **Security policies** with the rule, the field and the path of the route filled in. If no field is shown, choose **Add exception** there and enter it yourself.
+3. Narrow the path, add an owner and a reason, then review the change and publish it.
 4. Wait for **Revision applied**. The gateway loads the change within about 20 seconds, and nginx itself confirms it.
 
 | Field | Meaning |
@@ -123,6 +123,10 @@ Each site can have 20 exceptions. An exception for a JSON list covers its first 
 
 **Loading a change** starts new nginx workers. Open requests and WebSockets continue on the old ones, which stay in memory until those connections close. The gateway therefore loads at most one change every 10 seconds.
 
+**Field names** come from the request, so a visitor can choose them. MirsOx keeps up to eight simple names per request and shows them only to operators. It never stores values.
+
+**Security policies → CRS matches** lists the last seven days by rule, route and field, with blocked requests, observed requests and clients. Many clients on one harmless field suggest a false block. One client on many fields suggests an attack.
+
 In the API, exceptions are the `crs` part of a policy. `until` is a Unix time in seconds.
 
 ```json
@@ -130,6 +134,36 @@ In the API, exceptions are the `crs` part of a policy. `until` is a Unix time in
   "exceptions": [
     { "rule": 942100, "path": "/api/comment", "field": "json.text",
       "until": 1801128470, "owner": "sam", "reason": "Arabic comments, case 41" }
+  ]
+}
+```
+
+## Observe CRS on a route
+
+Use this before you put a new application or form behind CRS. The gateway records what CRS would block on the route and lets the request reach your application.
+
+> [!WARNING]
+> Real attacks reach the application while CRS only observes. This includes requests with a malformed body, which CRS otherwise refuses. Observe one route rather than the whole site, for as short a time as you can.
+
+1. Go to **Security policies → CRS observation → Observe a route**. Choose the route, an end date, an owner and a reason, then publish.
+2. Wait for **Revision applied**. The console shows a notice as long as CRS observes.
+3. Under **CRS matches**, choose **Would have blocked**. These requests have the decision **Observed** and the reason **WAF inspection** or **Response inspection**.
+4. [Create exceptions](#correct-a-false-block) for harmless requests, then remove the observation.
+
+| Topic | Behavior |
+| --- | --- |
+| End | At most 7 days ahead. ModSecurity checks the date on every request, so CRS blocks again on time even if the console is off. |
+| Still enforced | Bans, quotas, firewall rules, network filters, browser checks and body size limits |
+| Automatic bans | Observed requests never count as strikes |
+| Browser verification | CRS always blocks on this endpoint, even if the whole site is observed |
+| Removed route | The observation goes with the route |
+
+If a change cannot be loaded, the former state stays, as with exceptions. In the API, `route` is optional and means the whole site when it is missing.
+
+```json
+"crs": {
+  "observe": [
+    { "route": "checkout", "until": 1799064000, "owner": "sam", "reason": "New checkout form" }
   ]
 }
 ```

@@ -212,7 +212,19 @@ fn classify(status: i16, reason: &str, origin: &str) -> (&'static str, String) {
 // The application had already answered, so nginx reports whatever status it had left, often
 // 503. Record what CRS decided. The separate reason keeps these out of client strikes.
 fn response_block(evidence: Option<&serde_json::Value>) -> bool {
-    evidence.is_some_and(|e| e["response"] == true)
+    evidence.is_some_and(|e| e["response"] == true && e["observed"] != true)
+}
+
+// CRS would have blocked a request that reached the application. Another control or a
+// failing application had the last word on every other one.
+fn observed(evidence: Option<&serde_json::Value>, action: &str) -> Option<&'static str> {
+    let evidence = evidence.filter(|e| e["observed"] == true)?;
+    let passed = matches!(action, "allowed" | "observed");
+    passed.then_some(if evidence["response"] == true {
+        "response"
+    } else {
+        "inspection"
+    })
 }
 
 fn client_ref(key: &Signer, site: &str, ip: IpAddr) -> String {
@@ -455,8 +467,14 @@ impl Batch {
         let ((action, why), status) = if response_block(evidence.as_deref()) {
             (("blocked", "response".into()), 403)
         } else {
-            (classify(status, &reason, &origin), status)
+            let (action, why) = classify(status, &reason, &origin);
+            match observed(evidence.as_deref(), action) {
+                Some(why) => (("observed", why.into()), status),
+                None => ((action, why), status),
+            }
         };
+        // A block without evidence of one. An observed route does not block.
+        let evidence = evidence.filter(|e| action == "observed" || e["observed"] != true);
         if why == "inspection" && evidence.is_none() {
             health.collection.evidence_missing += 1;
         }

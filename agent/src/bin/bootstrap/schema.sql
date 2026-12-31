@@ -25,6 +25,7 @@ CREATE INDEX IF NOT EXISTS traffic_crs_seq ON traffic(seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
 CREATE INDEX IF NOT EXISTS traffic_crs_client_at ON traffic(site,client,at,seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
+CREATE INDEX IF NOT EXISTS traffic_crs_site_at ON traffic(site,at) WHERE crs IS NOT NULL;
 CREATE INDEX IF NOT EXISTS traffic_site_at ON traffic(site, at DESC);
 CREATE INDEX IF NOT EXISTS traffic_site_seq ON traffic(site, seq DESC);
 CREATE INDEX IF NOT EXISTS traffic_bots ON traffic(site,at DESC)
@@ -181,3 +182,9 @@ CREATE TABLE IF NOT EXISTS rule_trials (
     token text NOT NULL, ends bigint NOT NULL, rules jsonb NOT NULL
 );
 ALTER TABLE rule_trials ADD COLUMN IF NOT EXISTS canary boolean NOT NULL DEFAULT false;
+
+-- Legitimate clients that an IP list named. The address stays out, as in traffic.
+CREATE TABLE IF NOT EXISTS feed_reports (
+    site text NOT NULL, source text NOT NULL, at timestamptz NOT NULL DEFAULT now(), client text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS feed_reports_client ON feed_reports(site,source,client);

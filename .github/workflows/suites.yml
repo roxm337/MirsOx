@@ -36,6 +36,7 @@ jobs:
           - verify_routes
           - verify_telemetry
           - verify_exceptions
+          - verify_feeds
           - verify_rules
           - verify_loader
           - verify_production

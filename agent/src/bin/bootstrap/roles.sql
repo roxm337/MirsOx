@@ -33,3 +33,5 @@ GRANT SELECT, DELETE ON report_archive TO waf_collector;
 GRANT SELECT (at), DELETE ON access_log TO waf_collector;
 GRANT SELECT, INSERT, DELETE ON rule_trials TO waf_control;
 GRANT UPDATE (token, canary, ends) ON rule_trials TO waf_control;
+GRANT SELECT, INSERT ON feed_reports TO waf_control;
+GRANT SELECT (at), DELETE ON feed_reports TO waf_collector;

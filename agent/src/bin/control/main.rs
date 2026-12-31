@@ -46,7 +46,7 @@ struct Services {
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
     shared: Option<accounts::Shared>,
-    feeds: feeds::Status,
+    feeds: feeds::Handle,
     intel: reqwest::Client,
     report_hook: Option<monitoring::Hook>,
     resources: resources::Monitor,
@@ -270,6 +270,7 @@ fn routes(app: App) -> Router {
         .route("/v1/resources", get(resources::status))
         .route("/metrics", get(resources::metrics))
         .route("/v1/feeds", get(feeds::status))
+        .route("/v1/feeds/{source}", axum::routing::post(feeds::decide))
         .nest(
             "/v1/sites/{site}",
             Router::new()
@@ -278,6 +279,9 @@ fn routes(app: App) -> Router {
                 .route("/trial/canary", axum::routing::post(canary::stage))
                 .route("/trial/promote", axum::routing::post(canary::promote))
                 .route("/preview", axum::routing::post(preview::evaluate))
+                .route("/feeds", get(feeds::usage))
+                .route("/feeds/reports", axum::routing::post(feeds::mistake))
+                .route("/feeds/{source}/preview", get(feeds::preview))
                 .route("/revisions", get(policies::history))
                 .route("/revisions/{revision}", get(policies::version))
                 .route("/bans", get(bans::list).post(bans::ban))
@@ -300,6 +304,7 @@ fn routes(app: App) -> Router {
                 .route("/archive/{seq}", get(reports::archive))
                 .route("/report", get(monitoring::report))
                 .route("/events", get(operations::events))
+                .route("/inspection", get(operations::inspection))
                 .route("/overview", get(operations::overview)),
         )
         .layer(middleware::from_fn_with_state(app.clone(), auth))
@@ -338,6 +343,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let (warnings, active) = tokio::sync::watch::channel(Vec::new());
+    let ids = config.sites.iter().map(|s| s.id.clone()).collect();
+    let feeds = feeds::start(enforcement.clone(), ids)?;
     let app = App(Arc::new(Services {
         warnings: active,
         intel: reqwest::Client::builder()
@@ -357,7 +364,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
         shared,
-        feeds: feeds::start()?,
+        feeds,
         publication: Mutex::new(()),
         republish: Notify::new(),
         tracking: Mutex::default(),

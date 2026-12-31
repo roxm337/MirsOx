@@ -10,6 +10,14 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 - [Observe new block rules live](guides/policies.md#observe-new-block-rules-live) on a site for 15 minutes and review aggregate matches without changing enforcement.
 
+- [Observe CRS on a route](guides/policies.md#observe-crs-on-a-route) for up to seven days. The gateway records what CRS would block, and ModSecurity itself ends the observation.
+
+- [Create a CRS exception](guides/policies.md#correct-a-false-block) from a blocked request, with the matched field filled in. **CRS matches** shows each rule by route and field. MirsOx now stores simple field names, visible to operators only, and still no values.
+
+- [Judge IP lists](guides/ip-intelligence.md#judge-a-list) by publisher, coverage, overlap, matches and reported mistakes. A site can require up to three independent publishers before the malicious IP filter blocks. Copies of a list do not count.
+
+- [Abnormal IP list changes](guides/ip-intelligence.md#review-an-abnormal-change) wait for an operator. Former versions can be restored, and a list can be suspended on every site.
+
 - Operators can [preview firewall rules](guides/policies.md#preview-changes-before-publishing) against recent site traffic before publishing or restoring a policy. The preview shows changes in custom blocks by route and reports missing evidence.
 
 ## [0.2.0] - 2026-12-29

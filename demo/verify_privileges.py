@@ -69,6 +69,8 @@ def run():
         ("control", "access_log", "UPDATE"),
         ("collector", "access_log", "INSERT"),
         ("collector", "access_log", "SELECT"),
+        ("collector", "feed_reports", "SELECT"),
+        ("control", "feed_reports", "DELETE"),
     ]:
         assert (
             sql(f"SELECT has_table_privilege('waf_{role}','{table}','{privilege}')")
