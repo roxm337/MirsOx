@@ -3,6 +3,7 @@ mod exceptions;
 #[cfg(test)]
 mod feed_benchmark;
 mod gate;
+mod hits;
 mod policy;
 mod trial;
 
@@ -44,6 +45,7 @@ struct App {
     policy: watch::Receiver<Arc<Snapshot>>,
     feeds: watch::Receiver<Arc<Feeds>>,
     exceptions: Arc<Exceptions>,
+    hits: Arc<hits::Hits>,
 }
 
 type Stamp = (u64, i64, i64);
@@ -211,8 +213,10 @@ async fn decide(
     let skip = rule
         .filter(|r| r.action == Action::Except)
         .and_then(|r| r.except);
-    let (verdict, crawler) = policy.classify(ip, &agent, &feeds, now, skip);
-    let source = source.or(crawler);
+    let found = policy.classify(ip, &agent, &feeds, now, skip);
+    app.hits.record(site, &found.listed);
+    let verdict = found.result;
+    let source = source.or(found.crawler);
     let reason = match verdict {
         Match::Deny(group) => return Some(attributed(deny(group.name()), rule, source)),
         Match::Allow(_) if skip.is_some() => "observe-exception",
@@ -466,6 +470,10 @@ async fn hand_over(mut app: App) {
 
 async fn heartbeat(mut app: App) {
     let mut meter = mirsox_agent::resources::Meter::default();
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     loop {
         let mut pipeline = redis::pipe();
         let policy = app.policy.borrow().clone();
@@ -502,6 +510,13 @@ async fn heartbeat(mut app: App) {
                 .cmd("SET")
                 .arg(format!("waf:v1:{site}:applied"))
                 .arg(policy.revision)
+                .arg("EX")
+                .arg(10)
+                .ignore();
+            pipeline
+                .cmd("SET")
+                .arg(format!("waf:v1:system:feed-matches:{site}"))
+                .arg(app.hits.report(site, started).to_string())
                 .arg("EX")
                 .arg(10)
                 .ignore();
@@ -599,6 +614,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
             read_feeds,
         ),
         exceptions: Arc::new(Exceptions::new(exceptions::FOLDER)),
+        hits: Arc::default(),
     };
     // Before the gateway starts, so that it begins with these exceptions. Enforcement must
     // start in any case, and hand_over tries again.

@@ -7,6 +7,7 @@ pub mod resources;
 pub mod routes;
 pub mod rules;
 pub mod signed_policy;
+pub mod sources;
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,7 +189,7 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
     Bots,
@@ -238,6 +239,18 @@ pub struct Policy {
     networks: HashMap<Group, Vec<String>>,
     #[serde(default, skip_serializing_if = "inspection::Inspection::is_default")]
     pub crs: inspection::Inspection,
+    /// How many independent publishers must list an address before the malicious filter
+    /// blocks it. Below that, a match is only observed. One keeps older policies as signed.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub confirmations: u8,
+}
+
+pub fn one() -> u8 {
+    1
+}
+
+fn is_one(n: &u8) -> bool {
+    *n == 1
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -271,6 +284,9 @@ impl Default for Defense {
 pub fn validate(mut policy: Policy, site: &Site) -> Result<Value, &'static str> {
     rules::validate(&policy.rules, site)?;
     policy.crs.validate()?;
+    if !(1..=3).contains(&policy.confirmations) {
+        return Err("Require one to three independent publishers");
+    }
     let d = &policy.defense;
     let mut selected = std::collections::HashSet::new();
     if !(1..=100).contains(&d.threshold)

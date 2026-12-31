@@ -154,6 +154,8 @@ pub struct Policy {
     networks: HashMap<Group, Ranges>,
     #[serde(default)]
     pub crs: Inspection,
+    #[serde(default = "mirsox_agent::one")]
+    confirmations: u8,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +189,14 @@ static BOT: LazyLock<Regex> = LazyLock::new(|| {
 pub enum Match {
     Deny(Group),
     Allow(&'static str),
+}
+
+pub struct Verdict<'a> {
+    pub result: Match,
+    /// The published crawler list, even if another filter decides.
+    pub crawler: Option<&'a str>,
+    /// The other lists that matched, one entry per filter up to the one that blocks.
+    pub listed: Vec<Vec<&'a str>>,
 }
 
 impl Feed {
@@ -309,8 +319,9 @@ impl Policy {
         feeds: &'a Feeds,
         now: u64,
         skip: Option<Group>,
-    ) -> (Match, Option<&'a str>) {
+    ) -> Verdict<'a> {
         let mut source = None;
+        let mut listed = Vec::new();
         let mut reason = "allow";
         for group in [
             Group::Bots,
@@ -330,21 +341,38 @@ impl Policy {
                 .networks
                 .get(&group)
                 .is_some_and(|net| net.contains(ip));
+            let mut confirmed = true;
             let matches = if group == Group::Bots {
                 source = feeds.crawler(ip, now);
                 local || source.is_some() || BOT.is_match(agent)
             } else {
-                local
-                    || feeds
-                        .by_group
-                        .get(&group)
-                        .into_iter()
-                        .flatten()
-                        .any(|f| f.matches(ip, now))
+                let mut names: Vec<_> = feeds
+                    .by_group
+                    .get(&group)
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| f.matches(ip, now))
+                    .map(|f| f.name.as_str())
+                    .collect();
+                names.sort_unstable();
+                // The operator's own ranges need no second opinion.
+                if group == Group::Malicious && !local {
+                    let publishers = mirsox_agent::sources::publishers(&names);
+                    confirmed = publishers >= usize::from(self.confirmations);
+                }
+                let found = !names.is_empty();
+                if found {
+                    listed.push(names);
+                }
+                local || found
             };
             if matches {
-                if matches!(mode, Mode::Block) {
-                    return (Match::Deny(group), source);
+                if matches!(mode, Mode::Block) && confirmed {
+                    return Verdict {
+                        result: Match::Deny(group),
+                        crawler: source,
+                        listed,
+                    };
                 }
                 reason = match group {
                     Group::Bots => "observe-bots",
@@ -355,7 +383,11 @@ impl Policy {
                 };
             }
         }
-        (Match::Allow(reason), source)
+        Verdict {
+            result: Match::Allow(reason),
+            crawler: source,
+            listed,
+        }
     }
 }
 
@@ -446,18 +478,18 @@ mod tests {
             .unwrap();
         let ip = "2001:db8::1".parse().unwrap();
         assert!(matches!(
-            policy.classify(ip, "", &feeds, 119, None).0,
+            policy.classify(ip, "", &feeds, 119, None).result,
             Match::Deny(Group::Malicious)
         ));
         for t in [99, 120] {
             assert!(matches!(
-                policy.classify(ip, "", &feeds, t, None).0,
+                policy.classify(ip, "", &feeds, t, None).result,
                 Match::Allow("allow")
             ));
         }
         policy.filters.insert(Group::Malicious, Mode::Off);
         assert!(matches!(
-            policy.classify(ip, "", &feeds, 110, None).0,
+            policy.classify(ip, "", &feeds, 110, None).result,
             Match::Allow("allow")
         ));
     }
@@ -480,20 +512,54 @@ mod tests {
             )
             .unwrap();
         let ip = "192.0.2.5".parse().unwrap();
-        assert!(matches!(
-            policy.classify(ip, "ExampleBot", &feeds, 101, None),
-            (Match::Deny(Group::Vpn), Some("google"))
-        ));
+        let verdict = policy.classify(ip, "ExampleBot", &feeds, 101, None);
+        assert!(matches!(verdict.result, Match::Deny(Group::Vpn)));
+        assert_eq!(verdict.crawler, Some("google"));
+        assert_eq!(verdict.listed, [["vpn4"]]);
         assert!(matches!(
             policy
                 .classify(ip, "ExampleBot", &feeds, 100 + 48 * 3600, None)
-                .0,
+                .result,
             Match::Allow("observe-bots")
         ));
         assert!(matches!(
-            policy.classify(ip, "Mozilla/5.0", &feeds, 90, None).0,
+            policy.classify(ip, "Mozilla/5.0", &feeds, 90, None).result,
             Match::Allow("allow")
         ));
+    }
+
+    #[test]
+    fn a_block_can_require_independent_publishers() {
+        let feeds = Feeds::empty()
+            .refresh(
+                r#"{
+            "blocklist":{"group":"malicious","updated":100,"ranges":["192.0.2.0/30","192.0.2.9/32"]},
+            "ipsum":{"group":"malicious","updated":100,"ranges":["192.0.2.1/32"]},
+            "cins":{"group":"malicious","updated":100,"expires":150,"ranges":["192.0.2.2/32"]}
+        }"#,
+            )
+            .unwrap();
+        let outcome = |confirmations: &str, ip: &str, now| {
+            let policy: Policy = serde_json::from_str(&format!(
+                r#"{{"revision":1,"quotas":{{}},"networks":{{"malicious":["192.0.2.9/32"]}},
+                "filters":{{"malicious":"block"}}{confirmations}}}"#
+            ))
+            .unwrap();
+            let verdict = policy.classify(ip.parse().unwrap(), "", &feeds, now, None);
+            match verdict.result {
+                Match::Deny(_) => "deny",
+                Match::Allow(reason) => reason,
+            }
+        };
+        let two = r#","confirmations":2"#;
+        assert_eq!(outcome("", "192.0.2.1", 101), "deny");
+        // IPsum republishes Blocklist.de, so both together are one opinion.
+        assert_eq!(outcome(two, "192.0.2.1", 101), "observe-malicious");
+        assert_eq!(outcome(two, "192.0.2.2", 101), "deny");
+        assert_eq!(outcome(two, "192.0.2.2", 150), "observe-malicious");
+        // The range that the operator entered.
+        assert_eq!(outcome(two, "192.0.2.9", 101), "deny");
+        assert_eq!(outcome(two, "192.0.2.10", 101), "allow");
     }
 
     #[test]

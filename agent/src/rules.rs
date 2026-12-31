@@ -45,11 +45,11 @@ impl Rule {
 }
 
 static IDS: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z][a-z0-9-]{0,31}$").unwrap());
-static SOURCES: LazyLock<serde_json::Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../sources.json")).unwrap());
 
 pub fn is_crawler(name: &str) -> bool {
-    !name.is_empty() && name != "-" && SOURCES[name]["group"] == "bots"
+    crate::sources::SOURCES
+        .get(name)
+        .is_some_and(|s| s.group == Group::Bots)
 }
 
 pub fn validate(rules: &[Rule], site: &Site) -> Result<(), &'static str> {

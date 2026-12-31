@@ -6,7 +6,11 @@
     "interval": 60,
     "minimum": 100,
     "family": null,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "GreenSnow",
+    "home": "https://greensnow.co/",
+    "license": null,
+    "includes": []
   },
   "abusers": {
     "label": "FireHOL · 24h abuse reports",
@@ -15,7 +19,11 @@
     "interval": 300,
     "minimum": 100,
     "family": 4,
-    "format": "firehol"
+    "format": "firehol",
+    "publisher": "FireHOL",
+    "home": "https://github.com/firehol/blocklist-ipsets",
+    "license": null,
+    "includes": []
   },
   "blocklist": {
     "label": "Blocklist.de · 48h attacks",
@@ -24,7 +32,11 @@
     "interval": 1800,
     "minimum": 1000,
     "family": null,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "Blocklist.de",
+    "home": "https://www.blocklist.de/en/export.html",
+    "license": null,
+    "includes": []
   },
   "cins": {
     "label": "CINS Army",
@@ -33,7 +45,11 @@
     "interval": 3600,
     "minimum": 1000,
     "family": 4,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "CINS Army",
+    "home": "https://cinsscore.com/",
+    "license": null,
+    "includes": []
   },
   "et": {
     "label": "Emerging Threats · compromised hosts",
@@ -42,7 +58,11 @@
     "interval": 43200,
     "minimum": 100,
     "family": null,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "Emerging Threats",
+    "home": "https://rules.emergingthreats.net/",
+    "license": null,
+    "includes": []
   },
   "ipsum": {
     "label": "IPsum · 3+ lists",
@@ -51,7 +71,16 @@
     "interval": 86400,
     "minimum": 1000,
     "family": null,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "IPsum",
+    "home": "https://github.com/stamparm/ipsum",
+    "license": "Unlicense",
+    "includes": [
+      "blocklist",
+      "cins",
+      "et",
+      "greensnow"
+    ]
   },
   "proxifly": {
     "label": "Proxifly · proxy endpoints",
@@ -60,7 +89,11 @@
     "interval": 300,
     "minimum": 100,
     "family": null,
-    "format": "ip"
+    "format": "ip",
+    "publisher": "Proxifly",
+    "home": "https://github.com/proxifly/free-proxy-list",
+    "license": "GPL-3.0",
+    "includes": []
   },
   "monosans": {
     "label": "Monosans · exit addresses",
@@ -69,7 +102,11 @@
     "interval": 3600,
     "minimum": 10,
     "family": null,
-    "format": "exit_ip"
+    "format": "exit_ip",
+    "publisher": "Monosans",
+    "home": "https://github.com/monosans/proxy-list",
+    "license": "MIT",
+    "includes": []
   },
   "socks": {
     "label": "FireHOL · SOCKS 7d",
@@ -78,7 +115,11 @@
     "interval": 600,
     "minimum": 50,
     "family": 4,
-    "format": "firehol"
+    "format": "firehol",
+    "publisher": "Free Proxy List",
+    "home": "https://github.com/firehol/blocklist-ipsets",
+    "license": null,
+    "includes": []
   },
   "web": {
     "label": "FireHOL · web proxies 7d",
@@ -87,7 +128,11 @@
     "interval": 600,
     "minimum": 50,
     "family": 4,
-    "format": "firehol"
+    "format": "firehol",
+    "publisher": "Free Proxy List",
+    "home": "https://github.com/firehol/blocklist-ipsets",
+    "license": null,
+    "includes": []
   },
   "tor": {
     "label": "Tor Project · exit nodes",
@@ -96,7 +141,11 @@
     "interval": 1800,
     "minimum": 100,
     "family": null,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "Tor Project",
+    "home": "https://check.torproject.org/",
+    "license": null,
+    "includes": []
   },
   "vpn4": {
     "label": "X4BNet · IPv4",
@@ -105,7 +154,11 @@
     "interval": 21600,
     "minimum": 1000,
     "family": 4,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "X4BNet",
+    "home": "https://github.com/X4BNet/lists_vpn",
+    "license": null,
+    "includes": []
   },
   "vpn6": {
     "label": "X4BNet · IPv6",
@@ -114,7 +167,11 @@
     "interval": 21600,
     "minimum": 50,
     "family": 6,
-    "format": "lines"
+    "format": "lines",
+    "publisher": "X4BNet",
+    "home": "https://github.com/X4BNet/lists_vpn",
+    "license": null,
+    "includes": []
   },
   "google": {
     "label": "Google · common crawlers",
@@ -123,7 +180,11 @@
     "interval": 21600,
     "minimum": 20,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Google",
+    "home": "https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests",
+    "license": null,
+    "includes": []
   },
   "special": {
     "label": "Google · special crawlers",
@@ -132,7 +193,11 @@
     "interval": 21600,
     "minimum": 10,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Google",
+    "home": "https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests",
+    "license": null,
+    "includes": []
   },
   "bing": {
     "label": "Bingbot",
@@ -141,7 +206,11 @@
     "interval": 21600,
     "minimum": 5,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Microsoft",
+    "home": "https://www.bing.com/toolbox/bingbot.json",
+    "license": null,
+    "includes": []
   },
   "apple": {
     "label": "Applebot",
@@ -150,7 +219,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Apple",
+    "home": "https://support.apple.com/en-us/119829",
+    "license": null,
+    "includes": []
   },
   "duck": {
     "label": "DuckDuckBot",
@@ -159,7 +232,11 @@
     "interval": 21600,
     "minimum": 10,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "DuckDuckGo",
+    "home": "https://duckduckgo.com/duckduckgo-help-pages/results/duckduckbot",
+    "license": null,
+    "includes": []
   },
   "ccbot": {
     "label": "Common Crawl",
@@ -168,7 +245,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Common Crawl",
+    "home": "https://commoncrawl.org/ccbot",
+    "license": null,
+    "includes": []
   },
   "amazon": {
     "label": "Amazonbot",
@@ -177,7 +258,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Amazon",
+    "home": "https://developer.amazon.com/amazonbot",
+    "license": null,
+    "includes": []
   },
   "amznsearch": {
     "label": "Amzn-SearchBot",
@@ -186,7 +271,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Amazon",
+    "home": "https://developer.amazon.com/amazonbot",
+    "license": null,
+    "includes": []
   },
   "amznuser": {
     "label": "Amzn-User",
@@ -195,7 +284,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Amazon",
+    "home": "https://developer.amazon.com/amazonbot",
+    "license": null,
+    "includes": []
   },
   "gpt": {
     "label": "GPTBot",
@@ -204,7 +297,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "OpenAI",
+    "home": "https://developers.openai.com/api/docs/bots",
+    "license": null,
+    "includes": []
   },
   "oaisearch": {
     "label": "OAI-SearchBot",
@@ -213,7 +310,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "OpenAI",
+    "home": "https://developers.openai.com/api/docs/bots",
+    "license": null,
+    "includes": []
   },
   "oaiads": {
     "label": "OAI-AdsBot",
@@ -222,7 +323,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "OpenAI",
+    "home": "https://developers.openai.com/api/docs/bots",
+    "license": null,
+    "includes": []
   },
   "chatgpt": {
     "label": "ChatGPT-User",
@@ -231,7 +336,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "OpenAI",
+    "home": "https://developers.openai.com/api/docs/bots",
+    "license": null,
+    "includes": []
   },
   "claude": {
     "label": "Anthropic crawlers",
@@ -240,7 +349,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Anthropic",
+    "home": "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+    "license": null,
+    "includes": []
   },
   "perplexity": {
     "label": "PerplexityBot",
@@ -249,7 +362,11 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Perplexity",
+    "home": "https://docs.perplexity.ai/guides/bots",
+    "license": null,
+    "includes": []
   },
   "perplexityuser": {
     "label": "Perplexity-User",
@@ -258,6 +375,10 @@
     "interval": 21600,
     "minimum": 1,
     "family": null,
-    "format": "prefixes"
+    "format": "prefixes",
+    "publisher": "Perplexity",
+    "home": "https://docs.perplexity.ai/guides/bots",
+    "license": null,
+    "includes": []
   }
 }
