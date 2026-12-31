@@ -180,3 +180,4 @@ CREATE TABLE IF NOT EXISTS rule_trials (
     site text PRIMARY KEY, generation text NOT NULL, base bigint NOT NULL,
     token text NOT NULL, ends bigint NOT NULL, rules jsonb NOT NULL
 );
+ALTER TABLE rule_trials ADD COLUMN IF NOT EXISTS canary boolean NOT NULL DEFAULT false;

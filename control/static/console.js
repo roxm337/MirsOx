@@ -1087,21 +1087,101 @@ function trialPanel(t) {
   if (!t) return "";
   const report = t.report;
   const totals = report?.totals;
+  const ready = totals?.sampled && (!t.canary || report.active);
+  const stage = !t.canary
+    ? "Live shadow"
+    : report?.paused
+      ? "Canary paused"
+      : report?.active
+        ? "5% canary"
+        : "Canary awaiting confirmation";
   return `<section class="card stack">
-    <div class="bar"><h2>Live shadow</h2><small>Ends ${stamp(t.ends * 1000)}</small></div>
-    <p>Only requests allowed by the current agent are sampled. These additions do not block traffic. Publishing a policy ends this trial.</p>
-    ${totals ? `<strong>${num(totals.sampled)} sampled · ${num(report.skipped)} skipped</strong>
-      ${t.rules.map(r => pair(ruleSummary(r), num(totals.matches[r.id] || 0) + " would block")).join("")}
-      <details><summary>Matches by route</summary>${Object.entries(totals.routes).map(([id,n]) => pair(routeName(id),num(n))).join("") || "<p>No matches yet.</p>"}</details>` :
-      "<p>Waiting for a current agent report.</p>"}
+    <div class="bar"><h2>${stage}</h2><small>Ends ${stamp(t.ends * 1000)}</small></div>
+    <p>Only requests allowed by the current agent are sampled. ${t.canary ? "While active, these rules block matches for approximately 5% of client IPs." : "These additions do not block traffic."} Publishing a policy ends this trial.</p>
+    ${report?.paused ? `<p role="status">${h(report.paused)}. Stop this trial and start a new shadow to try again.</p>` : ""}
+    ${
+      totals
+        ? `<strong>${num(totals.sampled)} sampled · ${num(report.skipped)} skipped${t.canary ? " · " + num(report.enforced) + " blocked" : ""}</strong>
+      ${t.rules.map((r) => pair(ruleSummary(r), num(totals.matches[r.id] ?? 0) + (totals.matches[r.id] === 1 ? " match" : " matches"))).join("")}
+      <details><summary>Matches by route</summary>${
+        Object.entries(totals.routes)
+          .map(([id, n]) => pair(routeName(id), num(n)))
+          .join("") || "<p>No matches yet.</p>"
+      }</details>`
+        : "<p>Waiting for a current agent report.</p>"
+    }
+    ${operator && ready ? `<button type="button" id="approveTrial">${t.canary ? "Review promotion" : "Review 5% canary"}</button>` : ""}
     ${operator ? '<button type="button" id="stopTrial">Stop trial</button>' : ""}
   </section>`;
+}
+
+function refreshTrial(t) {
+  const panel = $("trialPanel");
+  const expanded = panel.querySelector("details")?.open;
+  panel.hidden = !t;
+  panel.innerHTML = trialPanel(t);
+  if (expanded && panel.querySelector("details"))
+    panel.querySelector("details").open = true;
+  if ($("approveTrial")) $("approveTrial").onclick = () => approveTrial(t);
+  if ($("stopTrial"))
+    $("stopTrial").onclick = () =>
+      task(async () => {
+        if (dirty && !confirm("Discard unsaved changes and stop this trial?"))
+          return;
+        await save(
+          "/trial",
+          "POST",
+          { action: "stop", token: t.token },
+          "Trial stop submitted.",
+        );
+      });
+}
+
+function approveTrial(t) {
+  if (dirty && !confirm("Discard unsaved changes and review the trial?"))
+    return;
+  const title = t.canary ? "Publish for all clients" : "Start 5% canary";
+  drawer(
+    title,
+    `<form id="trialApproval" class="stack">
+    <p>${h(site.host)} · Revision ${t.revision}</p>
+    <p>${
+      t.canary
+        ? "Append these rules to the site's policy for every client. This creates a new revision."
+        : "Apply these rules to approximately 5% of client IPs for up to 15 minutes. Existing protections stay active."
+    }</p>
+    ${t.rules.map((r) => `<div>${h(ruleSummary(r))}</div>`).join("")}
+    <label>Reason for approval<input name="note" required maxlength="240"></label>
+    <button class="primary">${title}</button></form>`,
+  );
+  const target = t.canary ? "/trial/promote" : "/trial/canary";
+  $("trialApproval").onsubmit = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const note = new FormData(event.target).get("note");
+    task(async () => {
+      const submit = event.submitter;
+      submit.disabled = true;
+      submit.textContent = "Waiting for fresh telemetry…";
+      try {
+        await save(
+          target,
+          "POST",
+          { token: t.token, note },
+          "Approval saved. Check the applied status.",
+        );
+      } finally {
+        submit.disabled = false;
+        submit.textContent = title;
+      }
+    });
+  };
 }
 
 function policies(s) {
   const p = s.policy;
   return `<form id="policy" class="stack"><section class="bar card"><div><h2>${h(site.host)}</h2><small>Changes apply only to this site.</small></div><span id="revision">${revision(s)}</span></section>
- ${trialPanel(s.trial)}
+ <div id="trialPanel" hidden></div>
  <fieldset ${operator ? "" : "disabled"}><div class="pair">
  <section class="card settings">${heading("Network filters", "Observe logs matches without blocking requests.")}
  ${Object.entries(labels)
@@ -1276,9 +1356,15 @@ function review(p, version, routes = [], restorable = true) {
   const changes = differences(snapshot.policy, p);
   const hasRules = p.rules?.length || snapshot.policy.rules?.length;
   const extra = p.rules?.slice(snapshot.policy.rules.length) || [];
-  const canTrial = !snapshot.trial && extra.length > 0 && extra.length <= 8 &&
-    extra.every(r => r.action === "block") &&
-    !differences(snapshot.policy, {...p, rules:p.rules.slice(0,snapshot.policy.rules.length)});
+  const canTrial =
+    !snapshot.trial &&
+    extra.length > 0 &&
+    extra.length <= 8 &&
+    extra.every((r) => r.action === "block") &&
+    !differences(snapshot.policy, {
+      ...p,
+      rules: p.rules.slice(0, snapshot.policy.rules.length),
+    });
   draft = { policy: p, expected_revision: snapshot.revision };
   drawer(
     version ? "Revision " + version : "Review changes",
@@ -1302,8 +1388,16 @@ function review(p, version, routes = [], restorable = true) {
      : ""
  }</form>`,
   );
-  if ($("startTrial")) $("startTrial").onclick = () => task(() =>
-    save("/trial", "POST", {action:"start",draft}, "Shadow submitted. Check the agent report."));
+  if ($("startTrial"))
+    $("startTrial").onclick = () =>
+      task(() =>
+        save(
+          "/trial",
+          "POST",
+          { action: "start", draft },
+          "Shadow submitted. Check the agent report.",
+        ),
+      );
   const button = $("previewRules");
   if (button) {
     const output = $("previewResults");
@@ -1667,7 +1761,9 @@ function pageRequest() {
         databases,
       }));
     case "policies":
-      return Promise.all([api("feeds"), api(path("/trial"))]).then(([feeds, trial]) => ({...feeds,trial}));
+      return Promise.all([api("feeds"), api(path("/trial"))]).then(
+        ([feeds, trial]) => ({ ...feeds, trial }),
+      );
     case "feeds":
       return api("feeds");
     default:
@@ -1772,6 +1868,8 @@ async function refresh(background = false) {
         problems.push(
           "This policy has changed. Reload the current policy using Discard before editing.",
         );
+      snapshot.trial = data.trial;
+      refreshTrial(data.trial);
       $("revision").innerHTML = revision(s);
       notice(problems.join(" "));
       return;
@@ -1823,10 +1921,7 @@ async function refresh(background = false) {
         );
         s.trial = data.trial;
         view.innerHTML = policies(s);
-        if ($("stopTrial")) $("stopTrial").onclick = () => task(async () => {
-          if (dirty && !confirm("Discard unsaved changes and stop this trial?")) return;
-          await save("/trial", "POST", {action:"stop",token:s.trial.token}, "Trial stop submitted.");
-        });
+        refreshTrial(s.trial);
         syncRuleButtons();
         syncExceptions();
         break;

@@ -59,6 +59,7 @@ export const reasons = {
   ban: "IP ban",
   monitor: "Monitoring service",
   custom: "Firewall rule",
+  canary: "Canary block",
   exception: "Filter exception",
   quota: "Route quota",
   burst: "Burst limit",

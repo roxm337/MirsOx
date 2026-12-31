@@ -340,6 +340,15 @@ async fn decide(
             select(&trial.rules).ok()
         };
         trial.record(route, candidate);
+        if candidate.is_none() {
+            trial.pause("Sampling unavailable");
+        } else if let Some(Some(rule)) = candidate
+            && trial.active(now)
+            && app.key.in_canary(site, &trial.token, ip)
+        {
+            trial.enforce();
+            return Some(attributed(deny("canary"), Some(rule), None));
+        }
     }
     Some(response)
 }
@@ -460,11 +469,19 @@ async fn heartbeat(mut app: App) {
     loop {
         let mut pipeline = redis::pipe();
         let policy = app.policy.borrow().clone();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         for (site, trial) in &policy.trials {
+            if trial.ends <= now {
+                continue;
+            }
+            trial.refresh(now).await;
             pipeline
                 .cmd("SET")
                 .arg(format!("waf:v1:system:trial:{site}"))
-                .arg(trial.report().to_string())
+                .arg(trial.report(now).to_string())
                 .arg("EX")
                 .arg(10)
                 .ignore();
@@ -537,6 +554,10 @@ async fn lookup(
 
 #[tokio::main]
 async fn main() -> Result<(), mirsox_agent::ServiceError> {
+    let initial = read(POLICY, read_policy)?;
+    for trial in initial.1.trials.values() {
+        trial.pause("Agent restarted");
+    }
     let app = App {
         gate: Arc::new(gate::Gate::configured()?),
         key: Arc::new(challenge::Key::new()?),
@@ -547,7 +568,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
         limits: mirsox_agent::limits()?
             .get_connection_manager_with_config(mirsox_agent::reconnecting())
             .await?,
-        policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
+        policy: subscribe(POLICY, initial, |file, current| {
             let mut next = read_policy(file)?;
             for (site, trial) in &mut next.trials {
                 if let Some(old) = current

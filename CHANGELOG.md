@@ -6,6 +6,8 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ### Added
 
+- [Stage new block rules](guides/policies.md#roll-out-a-block-rule-gradually) on a stable client cohort. Health failures pause canary enforcement. Operators review the rules before promotion.
+
 - [Observe new block rules live](guides/policies.md#observe-new-block-rules-live) on a site for 15 minutes and review aggregate matches without changing enforcement.
 
 - Operators can [preview firewall rules](guides/policies.md#preview-changes-before-publishing) against recent site traffic before publishing or restoring a policy. The preview shows changes in custom blocks by route and reports missing evidence.

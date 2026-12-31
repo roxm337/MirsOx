@@ -12,7 +12,7 @@ pub enum Change {
 pub async fn status(State(app): State<App>, Path(id): Path<String>) -> Api {
     app.site(&id)?;
     let Some(row) = app.db().await?.query_opt(
-        "SELECT token,base,ends,rules FROM rule_trials WHERE site=$1 AND generation=$2
+        "SELECT token,base,ends,rules,canary FROM rule_trials WHERE site=$1 AND generation=$2
          AND ends>extract(epoch FROM now()) AND base=(SELECT max(revision) FROM revisions WHERE site=$1)",
         &[&id,&app.0.config.generation]).await? else {
         return Ok(Json(Value::Null));
@@ -20,12 +20,12 @@ pub async fn status(State(app): State<App>, Path(id): Path<String>) -> Api {
     let token: String = row.get(0);
     let report = telemetry(&app, &id, &token).await;
     Ok(Json(
-        json!({"token":token,"revision":row.get::<_,i64>(1),"ends":row.get::<_,i64>(2),
+        json!({"canary":row.get::<_,bool>(4),"token":token,"revision":row.get::<_,i64>(1),"ends":row.get::<_,i64>(2),
         "rules":row.get::<_,Value>(3),"report":report}),
     ))
 }
 
-async fn telemetry(app: &App, id: &str, token: &str) -> Option<Value> {
+pub(super) async fn telemetry(app: &App, id: &str, token: &str) -> Option<Value> {
     let raw: String = app
         .0
         .cache

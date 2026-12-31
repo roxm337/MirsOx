@@ -14,6 +14,14 @@ impl Key {
         Ok(Self(Signer::new_from_slice(&key).expect("valid HMAC key")))
     }
 
+    // Separate purpose and a stable client group for the lifetime of one trial.
+    pub fn in_canary(&self, site: &str, trial: &str, ip: IpAddr) -> bool {
+        let mut mac = self.0.clone();
+        mac.update(format!("mirsox-canary-v1:{site}:{trial}:{ip}").as_bytes());
+        let bytes = mac.finalize().into_bytes();
+        u16::from_be_bytes([bytes[0], bytes[1]]) < 3277
+    }
+
     pub fn bind(&self, site: &str, revision: u64, ip: IpAddr, ua: &[u8]) -> Binding {
         let mut mac = self.0.clone();
         mac.update(format!("waf-v1:{site}:{revision}:{ip}:").as_bytes());

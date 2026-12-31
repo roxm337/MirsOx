@@ -25,6 +25,21 @@ The agent checks only requests its normal controls would allow. It evaluates the
 
 Reports refresh through the agent heartbeat and expire after ten seconds without an update. Counts restart with the agent. Saturation, incomplete inputs and counter contention can skip samples. The skipped count excludes traffic rejected before evaluation. A missing report is not evidence of zero impact. Use **Stop trial** to end observation early. The agent reloads signed changes asynchronously.
 
+## Roll out a block rule gradually
+
+1. Start a live shadow and review the sample size, matches and skipped requests. A sample can contain no matches. Check that the traffic represents the clients you want to protect.
+2. Choose **Review 5% canary**. Confirm the site and exact additions, enter a reason and choose **Start 5% canary**. The agent selects approximately one in twenty client IPs with a keyed hash specific to this trial and site. Clients sharing an address share a cohort. The actual share of requests may differ considerably from 5%.
+3. Monitor the separate canary counters and **Canary block** events. The agent evaluates the trial after normal enforcement. A selected match receives 403, and the original quota check still counts once. A paused trial continues collecting shadow statistics when possible. **Stop trial** removes the additions without editing the saved revision.
+4. To publish the additions to every client, choose **Review promotion**, check the rules again, supply a reason and select **Publish for all clients**. Confirm the new applied revision. After promotion use revision history to restore an earlier policy. There is no automatic promotion.
+
+The canary lasts at most 15 minutes. Both approvals require an operator, a sample from the current stage and fresh agent and collector heartbeats after the approval request. A review can take several seconds. Recheck the status before retrying. A different policy revision invalidates the trial. Normal policy publication remains available independently.
+
+### When a canary pauses
+
+The control service checks deployment health about every two seconds. It renews an eight-second authorization only while the gateway is ready, both Redis services and PostgreSQL respond, and agent and collector telemetry is fresh. A change in the recorded severe gateway errors, missing records, dropped inspection evidence, agent timeouts, queue failures or Redis errors stops renewal. These counters cover the deployment, so another site's incident can pause the canary. Agent saturation during sampling and an agent restart also pause enforcement.
+
+Detection is asynchronous. A heartbeat can remain fresh for up to ten seconds and the readiness probe for up to twenty seconds. The agent checks the authorization deadline locally even if control is unreachable. A pause affects only the additional blocks. A paused canary cannot be promoted or automatically resumed. Stop it and start a new shadow after recovery. This mechanism does not measure business outcomes or false positives.
+
 ## Firewall rules and scoped exceptions
 
 Open **Security policies → Firewall rules → Add rule**. Enter a unique lowercase ID, choose conditions and start in **Observe**. Review the change, publish with a note and check the applied revision. Use **Move up** or **Move down** to change priority. Review matches by rule ID in **Traffic explorer** before switching to **Block**.

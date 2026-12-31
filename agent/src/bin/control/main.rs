@@ -1,5 +1,6 @@
 mod accounts;
 mod bans;
+mod canary;
 mod dbip;
 mod feeds;
 mod investigation;
@@ -274,6 +275,8 @@ fn routes(app: App) -> Router {
             Router::new()
                 .route("/", get(policies::get_site).put(policies::update))
                 .route("/trial", get(trials::status).post(trials::change))
+                .route("/trial/canary", axum::routing::post(canary::stage))
+                .route("/trial/promote", axum::routing::post(canary::promote))
                 .route("/preview", axum::routing::post(preview::evaluate))
                 .route("/revisions", get(policies::history))
                 .route("/revisions/{revision}", get(policies::version))

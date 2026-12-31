@@ -174,6 +174,7 @@ fn known(s: &str) -> bool {
             | "ban"
             | "monitor"
             | "custom"
+            | "canary"
             | "exception"
             | "challenge"
             | "verification"
