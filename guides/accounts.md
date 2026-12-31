@@ -28,7 +28,7 @@ Use a lowercase username beginning with a letter, with up to 48 letters, digits,
 - **Viewers** can read policies and redacted event data.
 - **Operators** can also change the site, and read its bans and audit log. Their account name is recorded with each change.
 - **Every site** is required for deployment metrics, resources and database status. An operator on every site can also read [account activity](#account-activity).
-- The feed catalog is shared.
+- The IP lists are shared. Everyone can read them, and an operator on every site can [decide about a change](ip-intelligence.md#review-an-abnormal-change).
 
 The following commands replace all grants or remove an account. Both end its sessions at once.
 

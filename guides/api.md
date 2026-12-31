@@ -24,7 +24,8 @@ A missing, unknown or expired token gets a 401. Every route except /metrics trea
 | GET /v1/session | Any role | The current role, or the account name and its grants |
 | DELETE /v1/session | Any role | Sign out a named session |
 | GET /v1/sites | Any role | Hosts and routes of the sites you can access |
-| GET /v1/feeds | Any role | Inspect source URLs, refresh schedules, range counts, expiry and agent confirmation |
+| GET /v1/feeds | Any role | Inspect source URLs, publishers, refresh schedules, range counts, quality, expiry and agent confirmation. `waiting` names lists with an unreviewed change. |
+| POST /v1/feeds/{source} | Operator on every site | [Decide about a list](ip-intelligence.md#review-an-abnormal-change) with a `note` and an `action`: `accept`, `reject` or `restore` with the `version` from `review`, or `suspend` or `resume`. A version that changed meanwhile returns 409. |
 | GET /v1/databases | Any role on every site | Agent database availability, DB-IP source flags, build timestamps and update setting |
 | GET /v1/resources | Any role on every site | Installation-wide resource snapshot and dependency probes. `cache` and `limits` describe the two Redis servers, `buffer` the event buffer, `collection` the event coverage with its gaps, and `warnings` the active warnings. |
 | GET /metrics | Any role on every site, or the metrics credential | Prometheus text exposition with fixed service labels |
@@ -37,7 +38,7 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 | Method and path | Who | Purpose |
 | --- | --- | --- |
 | GET /v1/sites/{id} | Viewer | Read current policy, desired revision, configuration generation and agent heartbeat. `exceptions.state` is `applied` when nginx runs the CRS exceptions of the policy, or `pending`, `failed` or `unknown`. `exceptions.unknown_rules` lists rules that the installed CRS version does not have. `certificate_ends` is the Unix time in seconds at which the certificate that visitors get ends. |
-| PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs, and `policy.crs` holds [CRS exceptions](policies.md#correct-a-false-block). |
+| PUT /v1/sites/{id} | Operator | Submit `expected_revision` and the full `policy` from GET. Conflicting edits return 409. Optional `policy.networks` maps `bots`, `vpn`, `proxy`, `malicious` or `tor` to arrays of CIDRs, `policy.crs` holds [CRS exceptions](policies.md#correct-a-false-block) and [observed routes](policies.md#observe-crs-on-a-route), and `policy.confirmations` is the number of [independent publishers](ip-intelligence.md#judge-a-list) from 1 to 3. |
 | GET /trial | Viewer | The [active trial](policies.md#observe-new-block-rules-live), or null. A null report means no fresh heartbeat for this trial. |
 | POST /trial | Operator | Start with `{"action":"start","draft":{"expected_revision":1,"policy":…}}` using the full draft. Stop with `{"action":"stop","token":"…"}` using the trial identifier. Concurrent edits return 409. |
 | POST /trial/canary | Operator | Begin a [5% canary](policies.md#roll-out-a-block-rule-gradually) with the current shadow identifier and approval reason, e.g. `{"token":"745","note":"Reviewed the login route"}`. Fetch the new identifier with GET /trial. |
@@ -58,6 +59,10 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 | GET /clients/{reference} | Viewer | Seven-day activity for a 20-character client reference. Recent IP details require operator access. |
 | POST /lookup | Operator | Submit `{"address":"192.0.2.1"}` for current local intelligence and a recent client reference when available |
 | GET /events | Viewer | Filter denied requests by `country` (two uppercase letters or `unknown`). Other filters include `crawler` (source ID, `all`, `listed` or `unlisted`), `window`, `action`, `route`, `reason`, `q`, `min_ms`, `bucket_end`, `limit` and `before`. Use `action=denied` for blocked and rate-limited traffic. Set `bucket_end` to an inclusive Unix timestamp in milliseconds to retrieve one interval of length `window / 60` ending at that time. Each event includes `revision`, `generation` and `engine`. They are null when unknown, and `revision` is also null when the request was refused before the policy check. Exact client addresses require operator access. |
+| GET /inspection | Viewer | CRS matches by rule, route and field for the selected overview window, up to 50 rows. Requests can appear in several rows. Field names require operator access. |
+| GET /feeds | Viewer | Matches of each IP list on this site since the agent started, and reported mistakes |
+| POST /feeds/reports | Operator | Report a wrong match with `source`, `address` and `note`. Returns 409 if the list does not contain the address now, or if the client was already reported. |
+| GET /feeds/{source}/preview | Viewer | Compare recent clients of this site with the held version, or with the one in `version` |
 | GET /incidents | Viewer | List active investigations or use `resolved=true` |
 | PUT /incidents/{request_id} | Operator | Set `state` to `open`, `reviewing` or `resolved` and supply `note` and `expected_revision` |
 | GET /thresholds | Viewer | Inspect the `denied` and `errors` thresholds |
