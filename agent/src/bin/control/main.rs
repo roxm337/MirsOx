@@ -304,6 +304,7 @@ fn routes(app: App) -> Router {
                 .route("/archive/{seq}", get(reports::archive))
                 .route("/report", get(monitoring::report))
                 .route("/events", get(operations::events))
+                .route("/inspection", get(operations::inspection))
                 .route("/overview", get(operations::overview)),
         )
         .layer(middleware::from_fn_with_state(app.clone(), auth))

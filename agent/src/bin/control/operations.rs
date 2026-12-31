@@ -108,6 +108,19 @@ pub async fn overview(
     Ok(Json(result))
 }
 
+// Visitors choose the names of form and JSON fields. Only operators need them.
+fn hide_fields(event: &mut Value) {
+    let rules = event.pointer_mut("/crs/rules");
+    for rule in rules
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        rule.remove("fields");
+    }
+}
+
 pub async fn events(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -165,7 +178,10 @@ pub async fn events(
         )
         .await?;
     let more = rows.len() > limit as usize;
-    let events: Vec<Value> = rows.iter().take(limit as usize).map(|r| r.get(0)).collect();
+    let mut events: Vec<Value> = rows.iter().take(limit as usize).map(|r| r.get(0)).collect();
+    if !role.operator {
+        events.iter_mut().for_each(hide_fields);
+    }
     Ok(Json(json!({"events":events,"more":more})))
 }
 
@@ -188,14 +204,38 @@ pub async fn audit(
 }
 pub async fn cases(
     State(app): State<App>,
+    Extension(role): Extension<Role>,
     Path(id): Path<String>,
     Query(f): Query<Filters>,
 ) -> Api {
     app.site(&id)?;
-    app.list("SELECT row_to_json(c) FROM (SELECT i.request_id,i.updated,i.note,i.state,i.revision AS incident_revision,e.at,e.action,e.reason,e.route,
+    let Json(mut cases) = app.list("SELECT row_to_json(c) FROM (SELECT i.request_id,i.updated,i.note,i.state,i.revision AS incident_revision,e.at,e.action,e.reason,e.route,
         e.client,e.status,e.method,e.ms,e.crs,e.rule_id,e.bot_source,e.risk,e.revision,e.generation,e.engine FROM investigations i LEFT JOIN traffic e ON i.site=e.site AND i.request_id=e.request_id
         WHERE i.site=$1 AND (i.state='resolved')=$2 ORDER BY i.updated DESC,i.request_id LIMIT 51 OFFSET $3) c",
-        &[&id,&f.resolved,&i64::from(f.offset)]).await
+        &[&id,&f.resolved,&i64::from(f.offset)]).await?;
+    if !role.operator {
+        cases
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .for_each(hide_fields);
+    }
+    Ok(Json(cases))
+}
+
+/// What each CRS rule blocked or would have blocked, by route and field.
+pub async fn inspection(
+    State(app): State<App>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<String>,
+    Query(f): Query<Filters>,
+) -> Api {
+    app.site(&id)?;
+    app.list(
+        include_str!("inspection.sql"),
+        &[&id, &f.seconds()?, &role.operator],
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -298,4 +338,21 @@ pub async fn configure(
         &[&id,&format!("{} denials, {} errors",t.denied,t.errors), &accounts::actor()]).await?;
     tx.commit().await?;
     Ok(Json(json!(t)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewers_see_rules_without_field_names() {
+        let mut event = json!({"crs":{"score":8,"rules":[{"id":942100,"fields":["comment"]}]}});
+        hide_fields(&mut event);
+        assert_eq!(event, json!({"crs":{"score":8,"rules":[{"id":942100}]}}));
+        for other in [json!({"crs":null}), json!({"id":1})] {
+            let mut event = other.clone();
+            hide_fields(&mut event);
+            assert_eq!(event, other);
+        }
+    }
 }

@@ -25,6 +25,7 @@ CREATE INDEX IF NOT EXISTS traffic_crs_seq ON traffic(seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
 CREATE INDEX IF NOT EXISTS traffic_crs_client_at ON traffic(site,client,at,seq)
     WHERE crs IS NOT NULL AND action='blocked' AND reason='inspection';
+CREATE INDEX IF NOT EXISTS traffic_crs_site_at ON traffic(site,at) WHERE crs IS NOT NULL;
 CREATE INDEX IF NOT EXISTS traffic_site_at ON traffic(site, at DESC);
 CREATE INDEX IF NOT EXISTS traffic_site_seq ON traffic(site, seq DESC);
 CREATE INDEX IF NOT EXISTS traffic_bots ON traffic(site,at DESC)
