@@ -72,6 +72,8 @@ struct Request {
     ip: IpAddr,
     method: Box<str>,
     route: Box<str>,
+    #[serde(default)]
+    endpoint: Box<str>,
     reason: Box<str>,
     #[serde(default)]
     rule: Option<Box<str>>,
@@ -333,6 +335,8 @@ struct Batch {
     clients: Vec<String>,
     methods: Vec<String>,
     routes: Vec<String>,
+    #[serde(default)]
+    endpoints: Vec<Option<i16>>,
     sent: Vec<Option<i64>>,
     statuses: Vec<i16>,
     actions: Vec<String>,
@@ -365,6 +369,7 @@ impl Batch {
             clients: self.clients.split_off(mid),
             methods: self.methods.split_off(mid),
             routes: self.routes.split_off(mid),
+            endpoints: self.endpoints.split_off(mid),
             sent: self.sent.split_off(mid),
             statuses: self.statuses.split_off(mid),
             actions: self.actions.split_off(mid),
@@ -385,6 +390,9 @@ impl Batch {
     }
 
     fn complete(&mut self, n: usize) {
+        if self.endpoints.is_empty() {
+            self.endpoints.resize(n, None);
+        }
         if self.revisions.is_empty() && self.generations.is_empty() && self.engines.is_empty() {
             self.revisions.resize(n, None);
             self.generations.resize(n, None);
@@ -400,6 +408,7 @@ impl Batch {
             self.clients.len(),
             self.methods.len(),
             self.routes.len(),
+            self.endpoints.len(),
             self.sent.len(),
             self.statuses.len(),
             self.actions.len(),
@@ -432,6 +441,7 @@ impl Batch {
             ip,
             method,
             route,
+            endpoint,
             reason,
             rule,
             crawler,
@@ -497,6 +507,12 @@ impl Batch {
             } else {
                 "OTHER".into()
             },
+        );
+        self.endpoints.push(
+            endpoint
+                .parse::<i16>()
+                .ok()
+                .filter(|code| (0..mirsox_agent::endpoints::CODE_LIMIT).contains(code)),
         );
         self.routes
             .push(if site.routes.iter().any(|r| r.id == route.as_ref()) {
@@ -566,6 +582,7 @@ impl Batch {
                     &self.revisions,
                     &self.generations,
                     &self.engines,
+                    &self.endpoints,
                 ],
             )
             .await?;

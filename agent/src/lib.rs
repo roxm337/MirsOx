@@ -1,4 +1,5 @@
 //! Shared deployment contract for the management service and collector.
+pub mod endpoints;
 pub mod geo;
 pub mod inspection;
 pub mod limits;
@@ -86,6 +87,10 @@ pub enum ClientHeader {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub id: String,
     pub path: String,
     #[serde(default)]
@@ -380,7 +385,15 @@ pub async fn snapshot(
             trials[id] = json!({"token":row.get::<_,String>(2), "ends":row.get::<_,i64>(3), "rules":row.get::<_,Value>(4),"canary":row.get::<_,bool>(5)});
         }
     }
-    Ok(json!({"generation":config.generation,"sites":sites,"trials":trials}))
+    let routes: HashMap<_, _> = config
+        .sites
+        .iter()
+        .map(|site| {
+            let routes: HashMap<_, _> = site.routes.iter().map(|r| (&r.id, r)).collect();
+            (&site.id, routes)
+        })
+        .collect();
+    Ok(json!({"generation":config.generation,"sites":sites,"trials":trials,"inventory":routes}))
 }
 
 pub fn publish(path: &str, value: &impl Serialize) -> io::Result<()> {

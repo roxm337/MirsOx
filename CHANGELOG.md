@@ -6,6 +6,8 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ### Added
 
+- [API inventory](guides/sites.md#api-inventory) shows traffic by endpoint template, method, media type and response class. Unknown paths are grouped by depth.
+
 - [Stage new block rules](guides/policies.md#roll-out-a-block-rule-gradually) on a stable client cohort. Health failures pause canary enforcement. Operators review the rules before promotion.
 
 - [Observe new block rules live](guides/policies.md#observe-new-block-rules-live) on a site for 15 minutes and review aggregate matches without changing enforcement.

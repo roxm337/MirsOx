@@ -413,6 +413,7 @@ mod tests {
             clients: vec!["reference".into()],
             methods: vec!["GET".into()],
             routes: vec!["pages".into()],
+            endpoints: vec![None],
             statuses: vec![200],
             actions: vec!["allowed".into()],
             reasons: vec!["allow".into()],

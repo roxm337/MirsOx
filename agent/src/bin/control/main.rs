@@ -3,6 +3,7 @@ mod bans;
 mod canary;
 mod dbip;
 mod feeds;
+mod inventory;
 mod investigation;
 mod monitoring;
 mod operations;
@@ -305,6 +306,7 @@ fn routes(app: App) -> Router {
                 .route("/report", get(monitoring::report))
                 .route("/events", get(operations::events))
                 .route("/inspection", get(operations::inspection))
+                .route("/endpoints", get(inventory::list))
                 .route("/overview", get(operations::overview)),
         )
         .layer(middleware::from_fn_with_state(app.clone(), auth))

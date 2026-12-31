@@ -140,6 +140,7 @@ async fn decide(
     snapshot: &Snapshot,
     headers: HeaderMap,
     calls: &mut gate::Calls,
+    endpoint: &mut Option<i16>,
 ) -> Option<Response> {
     if header(&headers, "x-generation")? != snapshot.generation {
         return None;
@@ -165,14 +166,24 @@ async fn decide(
         Some(raw) => serde_json::from_slice(raw.as_bytes()).ok()?,
         None => Default::default(),
     };
+    let raw = headers.get("x-waf-path").map_or(&[][..], |h| h.as_bytes());
+    let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
+    let normalized = paths.normalize(&path);
+    if let Some(binding) = snapshot.inventory.get(site).and_then(|r| r.get(route))
+        && let Some(normal) = normalized.as_deref()
+    {
+        *endpoint = binding.endpoint_code(
+            &paths,
+            normal,
+            header(&headers, "x-waf-content-type").unwrap_or_default(),
+        );
+    }
     let select = |rules| -> Result<_, bool> {
         let method = header(&headers, "x-waf-method").ok_or(false)?;
-        let raw = headers.get("x-waf-path").ok_or(false)?.as_bytes();
         if !raw.starts_with(b"/") || method.is_empty() {
             return Err(false);
         }
-        let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
-        let normal = paths.normalize(&path).ok_or(true)?;
+        let normal = normalized.as_deref().ok_or(true)?;
         // A stray byte must not hide a header from a block rule.
         let text = |name: &str| {
             headers
@@ -187,7 +198,7 @@ async fn decide(
                 method,
                 paths: &paths,
                 path: &path,
-                normal: &normal,
+                normal,
                 content_type: &text("x-waf-content-type"),
                 accept: &text("x-waf-accept"),
                 agent: &agent,
@@ -375,7 +386,8 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
     let revision = header(&headers, "x-site")
         .and_then(|site| snapshot.sites.get(site))
         .map(|policy| policy.revision);
-    let decision = decide(&app, &snapshot, headers, &mut calls);
+    let mut endpoint = None;
+    let decision = decide(&app, &snapshot, headers, &mut calls, &mut endpoint);
     let mut response = match timeout(budget, decision).await {
         Ok(Some(response)) => response,
         Ok(None) => unavailable("invalid-check"),
@@ -392,6 +404,9 @@ async fn check(State(app): State<App>, headers: HeaderMap) -> Response {
         "x-waf-check-us",
         (start.elapsed().as_micros() as u64).into(),
     );
+    if let Some(code) = endpoint {
+        metadata.insert("x-waf-endpoint", (code as u16).into());
+    }
     if let Some(revision) = revision {
         metadata.insert("x-waf-revision", revision.into());
     }

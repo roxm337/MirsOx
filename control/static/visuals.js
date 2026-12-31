@@ -1,5 +1,6 @@
 const paths = {
   geography: "M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16m6-14v16",
+  endpoints: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9M13 7h8M17 3v8",
   bots: "M12 3v4M5 7h14v12H5zM2 11v4m20-4v4M9 11v1m6-1v1m-6 4h6",
   reports: "M5 3h10l4 4v14H5zM14 3v5h5M9 16v-3m3 3v-6m3 6v-4",
   overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",

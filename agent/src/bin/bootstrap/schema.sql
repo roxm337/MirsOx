@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS traffic (
     client text NOT NULL, method text NOT NULL, route text NOT NULL,
     status smallint NOT NULL, action text NOT NULL, reason text NOT NULL, ms bigint NOT NULL
 );
+ALTER TABLE traffic ADD COLUMN IF NOT EXISTS endpoint smallint;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS country text;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS sent bigint;
 ALTER TABLE traffic ADD COLUMN IF NOT EXISTS risk jsonb;

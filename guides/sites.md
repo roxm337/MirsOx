@@ -84,6 +84,23 @@ routes = [
 ]
 ```
 
+## API inventory
+
+Open **Monitor → API inventory** to see which routes received traffic in the selected window. Every route registers its own path. Add optional child templates and a team name to a route in `demo/sites.toml` and recreate the stack.
+
+```toml
+routes = [
+  { id = "orders", path = "/orders", owner = "Commerce", endpoints = ["/orders/{id}", "/orders/{id}/items"] },
+  { id = "pages", path = "/" },
+]
+```
+
+Use up to 16 non-overlapping templates per route. A parameter like `{id}` matches one nonempty segment. Use absolute paths with no trailing slash. Put each template on the most specific route that serves it. A more specific gateway route takes precedence. The optional owner applies to the whole route and is visible to viewers.
+
+For example, a GET to `/orders/42/items` counts toward `/orders/{id}/items`. A request to `/orders/42/history` appears under the unknown group `/orders/{segment}/{segment}`. All unknown paths of the same depth under a route share a row, with five or more extra segments grouped together. These rows count requests and cannot tell you how many distinct endpoints exist. Compare them with your application's route definitions before adding a template.
+
+The inventory records a numeric category for each classified traffic event. It adds no raw paths, parameter values, query strings or bodies. It uses retained events for the current site configuration generation. Editing the sites file can start a new generation across all sites. **Unseen** means no classified requests in this window. Requests refused before the agent runs can lack a classification. Registration is observational and does not change routing, validate schemas or block traffic.
+
 ## Change routes on a live site
 
 You can change a route's path, or add, rename and remove routes, without losing policies or their history. Limits, browser protection and rules that name a route belong to its ID, not to its path. Edit `demo/sites.toml` like this.

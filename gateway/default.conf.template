@@ -30,7 +30,7 @@ map "" $waf_unknown_rules {
 }
 include /tmp/mirsox-rules/active/*.inc;
 # Separate private socket. Never send request targets, headers, or payloads.
-log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$known_method","route":"$route_id","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec,"revision":"$policy_revision","generation":"$waf_generation","engine":"${WAF_ENGINE}"}';
+log_format event escape=json '{"sent":$bytes_sent,"risk":"$risk","rule":"$matched_rule","crawler":"$crawler","site":"$server_name","id":"$request_id","ip":"$remote_addr","method":"$known_method","route":"$route_id","endpoint":"$inventory_code","reason":"$decision","status":$status,"origin":"$upstream_status","origin_s":"$upstream_response_time","check_s":"$check_seconds","check_status":"$check_status","agent_us":"$agent_us","duration":$request_time,"time":$msec,"revision":"$policy_revision","generation":"$waf_generation","engine":"${WAF_ENGINE}"}';
 log_format verification escape=json '{"site":"$server_name","id":"$request_id"}';
 log_format readiness escape=json '{"ready":$status,"requests":"$arg_requests","epoch":"$arg_epoch"}';
 access_log syslog:server=unix:/telemetry/edge.sock,nohostname,tag=edge event;

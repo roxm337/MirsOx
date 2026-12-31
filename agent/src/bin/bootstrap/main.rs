@@ -121,6 +121,7 @@ fn compile_with(raw: &str, geo: mirsox_agent::geo::Availability) -> Result<Plan,
         let mut routes = HashSet::new();
         let mut paths = HashSet::new();
         for route in &site.routes {
+            route.validate_endpoints(&site.paths)?;
             if !id.is_match(&route.id)
                 || !routes.insert(&route.id)
                 || !mirsox_agent::paths::valid(&route.path)

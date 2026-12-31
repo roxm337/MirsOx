@@ -161,6 +161,8 @@ pub struct Policy {
 #[derive(Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    pub inventory: HashMap<String, HashMap<String, mirsox_agent::Route>>,
+    #[serde(default)]
     pub trials: HashMap<String, crate::trial::Trial>,
     pub generation: String,
     pub sites: HashMap<String, Policy>,

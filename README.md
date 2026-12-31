@@ -15,7 +15,7 @@
 
 ![The MirsOx console showing requests, blocks and rate limits for the demo shop](.github/assets/overview.png)
 
-Put MirsOx in front of one or more web applications. Each request is inspected and then checked against the policy of its site. You can investigate every block in the console. The [route inventory](guides/ingress.md) shows which paths can reach an application. Your applications need no code changes.
+Put MirsOx in front of one or more web applications. Each request is inspected and then checked against the policy of its site. You can investigate every block in the console. The [route inventory](guides/ingress.md) shows which paths can reach an application. The [API inventory](guides/sites.md#api-inventory) shows which endpoint templates receive traffic and where requests fall outside them. Your applications need no code changes.
 
 ## Features
 

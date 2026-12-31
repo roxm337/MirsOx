@@ -55,6 +55,7 @@ The first two rows give the whole path. Every other path starts with `/v1/sites/
 | PUT /schedule | Operator | Send `{"cadence":"daily","deliver":false}` with cadence `off`, `daily` or `weekly` |
 | GET /archive/{seq} | Viewer | Saved aggregate report for the selected site |
 | GET /report | Viewer | Aggregate snapshot for `window=24h` or `window=7d` |
+| GET /endpoints | Viewer | [API inventory](sites.md#api-inventory) for the current generation. Use `window=15m`, `1h` (default), `24h` or `7d`. `unknown` is a subset of `classified`. `unavailable` counts events without a usable classification. Each entry includes the route, template, optional owner, registration status, request counts by method, media and HTTP status class, and last seen in Unix milliseconds. `contract` is reserved and currently null. |
 | GET /bots | Viewer | Crawler counts for the selected overview window |
 | GET /clients/{reference} | Viewer | Seven-day activity for a 20-character client reference. Recent IP details require operator access. |
 | POST /lookup | Operator | Submit `{"address":"192.0.2.1"}` for current local intelligence and a recent client reference when available |

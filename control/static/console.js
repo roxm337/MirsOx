@@ -13,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 const pages = {
   overview: "Security overview",
   events: "Traffic explorer",
+  endpoints: "API inventory",
   bots: "Bot analytics",
   geography: "Attack map",
   incidents: "Incidents",
@@ -137,7 +138,7 @@ function navigation() {
   document.querySelector(".content > .countryCredit")?.remove();
   $("view").insertAdjacentHTML("afterend", countryCredit());
   $("nav").innerHTML = Object.entries({
-    Monitor: ["overview", "events", "bots", "geography", "incidents"],
+    Monitor: ["overview", "events", "endpoints", "bots", "geography", "incidents"],
     Protection: ["policies", "bans", "feeds"],
     Operations: ["reports", "health", "audit"],
   })
@@ -171,6 +172,7 @@ function navigation() {
       overview: timeControls,
       reports: `<div class="ranges" role="group" aria-label="Report window">${["24h", "7d"].map((key) => `<button data-period="${key}" aria-pressed="${!filters.archive && key === reportWindow}">${key}</button>`).join("")}</div><button id="reportCsv" disabled>Export CSV</button><button id="reportPrint" disabled>Print / PDF</button>`,
       events: timeControls,
+      endpoints: timeRanges,
       bots: timeRanges,
       geography: timeRanges,
       incidents: `<button id="thresholds">Alert rules</button><select id="queue" aria-label="Incident status">${options({ active: "Active incidents", closed: "Resolved incidents" }, closed ? "closed" : "active")}</select>`,
@@ -322,6 +324,24 @@ function crsEvidence(e) {
     ${exceptions && `<details><summary>Correct a false block</summary>${exceptions}</details>`}
   </section>`;
 }
+function inventoryView(data) {
+  const counts = (groups) =>
+    Object.entries(groups)
+      .map(([label, n]) => h(label) + " " + num(n))
+      .join(" · ") || "—";
+  const rows = data.entries.map(({ template, owner, registered, route, stats }) =>
+    `<tr><td><b>${h(template)}</b><small>${h(route)} · ${h(owner || "No owner")}</small></td>
+    <td>${registered ? (stats.requests ? badge("observed", "Registered") : "Unseen") : badge("limited", "Unknown")}</td>
+    <td>${num(stats.requests)}</td><td>${counts(stats.methods)}<small>${counts(stats.media)}</small></td>
+    <td>${counts(stats.statuses)}</td><td>${stamp(stats.last_seen)}</td></tr>`,
+  );
+  return `<section class="card"><h2>${plural(data.classified, "classified request")}</h2>
+    <p>${num(data.unknown)} on unknown paths · ${num(data.unavailable)} without classification</p>
+    <p class="muted">Current configuration only. Unknown paths of the same depth share a row. The last group includes five or more segments. Registration does not enforce a schema.</p></section>
+    <section class="card tableCard"><div class="bar"><h2>Endpoints</h2><small>${h(site.host)}</small></div>
+    ${table(["Path and owner", "Inventory", "Requests", "Method and media", "Responses", "Last seen"], rows)}</section>`;
+}
+
 function botAnalytics({ groups }) {
   const total = groups.reduce((sum, g) => sum + g.total, 0);
   const unlisted = groups.find((g) => g.source === "unlisted")?.total || 0;
@@ -2002,6 +2022,8 @@ function downloadReport() {
 
 function pageRequest() {
   switch (page) {
+    case "endpoints":
+      return api(path("/endpoints?window=" + range));
     case "bots":
       return api(path("/bots?window=" + range));
     case "reports":
@@ -2126,13 +2148,13 @@ async function refresh(background = false) {
       problems.push(
         "The certificate of this site ends " + stamp(s.certificate_ends * 1000) + ". Install a new one.",
       );
-    if (o.cutoff && ["overview", "events", "bots", "geography"].includes(page))
+    if (o.cutoff && ["overview", "events", "endpoints", "bots", "geography"].includes(page))
       problems.push(
         "Storage limit reached. This view includes only events after " +
           stamp(o.cutoff) +
           ".",
       );
-    if (["overview", "events", "bots", "geography"].includes(page) && o.gaps?.length)
+    if (["overview", "events", "endpoints", "bots", "geography"].includes(page) && o.gaps?.length)
       problems.push(gapNotice(o.gaps));
     if (page !== "health")
       for (const w of o.warnings || [])
@@ -2159,6 +2181,9 @@ async function refresh(background = false) {
     switch (page) {
       case "geography":
         view.innerHTML = geography(data);
+        break;
+      case "endpoints":
+        view.innerHTML = inventoryView(data);
         break;
       case "bots":
         view.innerHTML = botAnalytics(data);
