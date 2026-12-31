@@ -158,6 +158,8 @@ pub struct Policy {
 
 #[derive(Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub trials: HashMap<String, crate::trial::Trial>,
     pub generation: String,
     pub sites: HashMap<String, Policy>,
 }
@@ -244,7 +246,12 @@ pub struct Request<'a> {
 }
 
 impl Policy {
+    #[cfg(test)]
     pub fn matching_rule(&self, req: &Request, feeds: &Feeds) -> Option<&Rule> {
+        Self::select(&self.rules, req, feeds)
+    }
+
+    pub fn select<'a>(rules: &'a [Rule], req: &Request, feeds: &Feeds) -> Option<&'a Rule> {
         let media = |value: &str, target: &str| {
             value
                 .split(';')
@@ -256,7 +263,7 @@ impl Policy {
         let country = std::cell::OnceCell::new();
         let asn = std::cell::OnceCell::new();
         let mut first = None;
-        for r in &self.rules {
+        for r in rules {
             if !r.applies_to(req.route, req.method, req.now)
                 || r.network.is_some_and(|net| !net.contains(&req.ip))
                 || r.path.as_ref().is_some_and(|p| {

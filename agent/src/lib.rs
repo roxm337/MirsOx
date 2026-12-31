@@ -353,7 +353,18 @@ pub async fn snapshot(
     if sites.as_object().unwrap().len() != ids.len() {
         return Err("Site missing policy".into());
     }
-    Ok(json!({"generation":config.generation,"sites":sites}))
+    // Trials are signed with the envelope, outside the immutable revision.
+    let mut trials = json!({});
+    for row in db.query(
+        "SELECT site,base,token,ends,rules FROM rule_trials WHERE generation=$1 AND ends>extract(epoch from now())",
+        &[&config.generation],
+    ).await? {
+        let id: &str = row.get(0);
+        if sites[id]["revision"] == row.get::<_,i64>(1) {
+            trials[id] = json!({"token":row.get::<_,String>(2), "ends":row.get::<_,i64>(3), "rules":row.get::<_,Value>(4)});
+        }
+    }
+    Ok(json!({"generation":config.generation,"sites":sites,"trials":trials}))
 }
 
 pub fn publish(path: &str, value: &impl Serialize) -> io::Result<()> {

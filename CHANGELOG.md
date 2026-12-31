@@ -6,6 +6,8 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ### Added
 
+- [Observe new block rules live](guides/policies.md#observe-new-block-rules-live) on a site for 15 minutes and review aggregate matches without changing enforcement.
+
 - Operators can [preview firewall rules](guides/policies.md#preview-changes-before-publishing) against recent site traffic before publishing or restoring a policy. The preview shows changes in custom blocks by route and reports missing evidence.
 
 ## [0.2.0] - 2026-12-29

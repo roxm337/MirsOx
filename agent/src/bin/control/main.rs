@@ -9,6 +9,7 @@ mod policies;
 mod preview;
 mod reports;
 mod resources;
+mod trials;
 mod warnings;
 
 use axum::{
@@ -272,6 +273,7 @@ fn routes(app: App) -> Router {
             "/v1/sites/{site}",
             Router::new()
                 .route("/", get(policies::get_site).put(policies::update))
+                .route("/trial", get(trials::status).post(trials::change))
                 .route("/preview", axum::routing::post(preview::evaluate))
                 .route("/revisions", get(policies::history))
                 .route("/revisions/{revision}", get(policies::version))

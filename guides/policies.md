@@ -17,6 +17,14 @@ For example, a POST rule on the login route can be evaluated using route and met
 
 Events without a policy revision, a matching configuration generation or a current route count as unknown. Country is available only on some denied traffic. The preview does not reconstruct client addresses, paths, headers, crawler memberships or ASNs. Collection gaps can skew the sample. Other protections such as CRS, quotas, bans and built-in filters can change the final decision. Review uncertain changes in Observe mode before enforcement.
 
+## Observe new block rules live
+
+Append one to eight **Block** rules to the end of the current list. Keep the rest of the policy unchanged. In **Review changes**, select **Observe live for 15 minutes**. The draft becomes a signed trial on this site. The current policy and its revision stay in effect. Starting or stopping requires operator access and is audited. Publishing a revision, changing the deployment generation or reaching the deadline ends the trial.
+
+The agent checks only requests its normal controls would allow. It evaluates the additions in order and counts the first matching rule and route. This includes transient metadata such as the path and headers that historical preview cannot use. No request content is copied into the report. These counts describe policy checks, not confirmed origin arrivals. No extra quota, ban, ticket or webhook operation runs for a sample.
+
+Reports refresh through the agent heartbeat and expire after ten seconds without an update. Counts restart with the agent. Saturation, incomplete inputs and counter contention can skip samples. The skipped count excludes traffic rejected before evaluation. A missing report is not evidence of zero impact. Use **Stop trial** to end observation early. The agent reloads signed changes asynchronously.
+
 ## Firewall rules and scoped exceptions
 
 Open **Security policies → Firewall rules → Add rule**. Enter a unique lowercase ID, choose conditions and start in **Observe**. Review the change, publish with a note and check the applied revision. Use **Move up** or **Move down** to change priority. Review matches by rule ID in **Traffic explorer** before switching to **Block**.

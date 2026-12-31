@@ -4,6 +4,7 @@ mod exceptions;
 mod feed_benchmark;
 mod gate;
 mod policy;
+mod trial;
 
 use axum::{
     Router,
@@ -162,25 +163,22 @@ async fn decide(
         Some(raw) => serde_json::from_slice(raw.as_bytes()).ok()?,
         None => Default::default(),
     };
-    let rule = if policy.rules.is_empty() && paths.is_default() {
-        None
-    } else {
-        let method = header(&headers, "x-waf-method")?;
-        let raw = headers.get("x-waf-path")?.as_bytes();
+    let select = |rules| -> Result<_, bool> {
+        let method = header(&headers, "x-waf-method").ok_or(false)?;
+        let raw = headers.get("x-waf-path").ok_or(false)?.as_bytes();
         if !raw.starts_with(b"/") || method.is_empty() {
-            return None;
+            return Err(false);
         }
         let path: std::borrow::Cow<'_, [u8]> = percent_encoding::percent_decode(raw).into();
-        let Some(normal) = paths.normalize(&path) else {
-            return Some(deny("path"));
-        };
+        let normal = paths.normalize(&path).ok_or(true)?;
         // A stray byte must not hide a header from a block rule.
         let text = |name: &str| {
             headers
                 .get(name)
                 .map_or("".into(), |v| String::from_utf8_lossy(v.as_bytes()))
         };
-        policy.matching_rule(
+        Ok(policy::Policy::select(
+            rules,
             &policy::Request {
                 geo: &app.geo.borrow(),
                 route,
@@ -195,7 +193,16 @@ async fn decide(
                 now,
             },
             &feeds,
-        )
+        ))
+    };
+    let rule = if policy.rules.is_empty() && paths.is_default() {
+        None
+    } else {
+        match select(&policy.rules[..]) {
+            Ok(found) => found,
+            Err(true) => return Some(deny("path")),
+            Err(false) => return None,
+        }
     };
     let source = rule.and_then(|r| r.bot_source.as_deref());
     if rule.is_some_and(|r| r.action == Action::Block) {
@@ -324,6 +331,16 @@ async fn decide(
             .headers_mut()
             .insert("x-risk", evidence.parse().ok()?);
     }
+    if result == 0
+        && let Some(trial) = snapshot.trials.get(site).filter(|t| t.ends > now)
+    {
+        let candidate = if app.gate.saturated() {
+            None
+        } else {
+            select(&trial.rules).ok()
+        };
+        trial.record(route, candidate);
+    }
     Some(response)
 }
 
@@ -443,6 +460,15 @@ async fn heartbeat(mut app: App) {
     loop {
         let mut pipeline = redis::pipe();
         let policy = app.policy.borrow().clone();
+        for (site, trial) in &policy.trials {
+            pipeline
+                .cmd("SET")
+                .arg(format!("waf:v1:system:trial:{site}"))
+                .arg(trial.report().to_string())
+                .arg("EX")
+                .arg(10)
+                .ignore();
+        }
         let report =
             app.exceptions
                 .report(policy.sites.keys(), &policy.exceptions(), Instant::now());
@@ -522,7 +548,16 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
             .get_connection_manager_with_config(mirsox_agent::reconnecting())
             .await?,
         policy: subscribe(POLICY, read(POLICY, read_policy)?, |file, current| {
-            let next = read_policy(file)?;
+            let mut next = read_policy(file)?;
+            for (site, trial) in &mut next.trials {
+                if let Some(old) = current
+                    .trials
+                    .get(site)
+                    .filter(|old| old.token == trial.token)
+                {
+                    trial.counts = old.counts.clone();
+                }
+            }
             if next.generation == current.generation
                 && current.sites.iter().any(|(id, old)| {
                     next.sites

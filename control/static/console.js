@@ -1083,9 +1083,25 @@ function riskEvidence({ risk }) {
   };
   return `<section class="crsEvidence"><h3>Browser protection</h3>${pair("Risk score", risk.score + " / 100")}${pair("Threshold", risk.threshold)}${pair("Signals", risk.signals.map((k) => labels[k] || k).join(", ") || "None")}${pair("Browser pass", risk.cleared ? "Verified" : "No pass applied")}</section>`;
 }
+function trialPanel(t) {
+  if (!t) return "";
+  const report = t.report;
+  const totals = report?.totals;
+  return `<section class="card stack">
+    <div class="bar"><h2>Live shadow</h2><small>Ends ${stamp(t.ends * 1000)}</small></div>
+    <p>Only requests allowed by the current agent are sampled. These additions do not block traffic. Publishing a policy ends this trial.</p>
+    ${totals ? `<strong>${num(totals.sampled)} sampled · ${num(report.skipped)} skipped</strong>
+      ${t.rules.map(r => pair(ruleSummary(r), num(totals.matches[r.id] || 0) + " would block")).join("")}
+      <details><summary>Matches by route</summary>${Object.entries(totals.routes).map(([id,n]) => pair(routeName(id),num(n))).join("") || "<p>No matches yet.</p>"}</details>` :
+      "<p>Waiting for a current agent report.</p>"}
+    ${operator ? '<button type="button" id="stopTrial">Stop trial</button>' : ""}
+  </section>`;
+}
+
 function policies(s) {
   const p = s.policy;
   return `<form id="policy" class="stack"><section class="bar card"><div><h2>${h(site.host)}</h2><small>Changes apply only to this site.</small></div><span id="revision">${revision(s)}</span></section>
+ ${trialPanel(s.trial)}
  <fieldset ${operator ? "" : "disabled"}><div class="pair">
  <section class="card settings">${heading("Network filters", "Observe logs matches without blocking requests.")}
  ${Object.entries(labels)
@@ -1259,6 +1275,10 @@ let draft;
 function review(p, version, routes = [], restorable = true) {
   const changes = differences(snapshot.policy, p);
   const hasRules = p.rules?.length || snapshot.policy.rules?.length;
+  const extra = p.rules?.slice(snapshot.policy.rules.length) || [];
+  const canTrial = !snapshot.trial && extra.length > 0 && extra.length <= 8 &&
+    extra.every(r => r.action === "block") &&
+    !differences(snapshot.policy, {...p, rules:p.rules.slice(0,snapshot.policy.rules.length)});
   draft = { policy: p, expected_revision: snapshot.revision };
   drawer(
     version ? "Revision " + version : "Review changes",
@@ -1276,11 +1296,14 @@ function review(p, version, routes = [], restorable = true) {
  <div id="previewResults" class="stack" aria-live="polite">Compare custom rules on up to 2,000 recent site events without publishing.</div></section>`
            : ""
        }
+ ${canTrial ? '<button type="button" id="startTrial">Observe live for 15 minutes</button><small>Observe the new block rules without publishing. The editor will reset.</small>' : ""}
  <label>Change note<input name="note" required maxlength="240" value="${version ? "Restore revision " + version : ""}" placeholder="Reason for this update"></label>
  <button class="primary">${version ? "Restore as new revision" : "Publish changes"}</button>`
      : ""
  }</form>`,
   );
+  if ($("startTrial")) $("startTrial").onclick = () => task(() =>
+    save("/trial", "POST", {action:"start",draft}, "Shadow submitted. Check the agent report."));
   const button = $("previewRules");
   if (button) {
     const output = $("previewResults");
@@ -1644,6 +1667,7 @@ function pageRequest() {
         databases,
       }));
     case "policies":
+      return Promise.all([api("feeds"), api(path("/trial"))]).then(([feeds, trial]) => ({...feeds,trial}));
     case "feeds":
       return api("feeds");
     default:
@@ -1797,7 +1821,12 @@ async function refresh(background = false) {
               source.label + (source.active ? "" : " · inactive"),
             ]),
         );
+        s.trial = data.trial;
         view.innerHTML = policies(s);
+        if ($("stopTrial")) $("stopTrial").onclick = () => task(async () => {
+          if (dirty && !confirm("Discard unsaved changes and stop this trial?")) return;
+          await save("/trial", "POST", {action:"stop",token:s.trial.token}, "Trial stop submitted.");
+        });
         syncRuleButtons();
         syncExceptions();
         break;

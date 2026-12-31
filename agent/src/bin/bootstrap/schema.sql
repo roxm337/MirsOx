@@ -174,3 +174,9 @@ CREATE TABLE IF NOT EXISTS access_log (
 CREATE UNIQUE INDEX IF NOT EXISTS access_failures
     ON access_log(hour,detail,coalesce(account,'')) WHERE hour IS NOT NULL;
 ALTER TABLE investigations ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;
+
+-- One short-lived addition to a site's rules, bound to the policy and deployment.
+CREATE TABLE IF NOT EXISTS rule_trials (
+    site text PRIMARY KEY, generation text NOT NULL, base bigint NOT NULL,
+    token text NOT NULL, ends bigint NOT NULL, rules jsonb NOT NULL
+);

@@ -10,7 +10,7 @@ pub struct Update {
     note: String,
 }
 
-fn normalize(data: Value, site: &Site) -> Api<Value> {
+pub(super) fn normalize(data: Value, site: &Site) -> Api<Value> {
     validate(serde_json::from_value(data).map_err(|_| STORAGE)?, site).map_err(|_| STORAGE)
 }
 
@@ -120,7 +120,7 @@ pub async fn repair(app: App) {
 }
 
 // Use the caller's connection. Waiting for a second one could fail after a commit.
-async fn write_snapshot(app: &App, db: &tokio_postgres::Client) -> Api<()> {
+pub(super) async fn write_snapshot(app: &App, db: &tokio_postgres::Client) -> Api<()> {
     let snapshot = snapshot(db, &app.0.config).await.map_err(|_| STORAGE)?;
     let (sites, revisions): (Vec<_>, Vec<_>) = app
         .0

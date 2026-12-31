@@ -74,6 +74,10 @@ impl Gate {
         }
     }
 
+    pub fn saturated(&self) -> bool {
+        self.slots.available_permits() == 0
+    }
+
     pub async fn enter(&self) -> Result<SemaphorePermit<'_>, &'static str> {
         if let Ok(permit) = self.slots.try_acquire() {
             return Ok(permit);
