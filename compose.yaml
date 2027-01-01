@@ -168,7 +168,7 @@ services:
     logging:
       driver: json-file
       options: {max-size: 10m, max-file: "10"}
-    image: owasp/modsecurity-crs:4.25-nginx-202612220412-lts@sha256:c304e1dcd7f64a910090df174f05cac7db7ecdd53d7571d4d59589353f8e3f0f
+    image: owasp/modsecurity-crs:4.25-nginx-202612290212-lts@sha256:ec8e998a8974e6d0f529090b3bc1419cd9e02cbfc896eb0485f20dbe0b7ae66d
     restart: unless-stopped
     depends_on:
       agent: {condition: service_healthy}
