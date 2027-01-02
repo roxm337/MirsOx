@@ -7,6 +7,7 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 ### Security
 
 - Production services limit process counts and disable core dumps. PostgreSQL closes idle service transactions after 60 seconds.
+- Backups support optional GnuPG encryption with `--key-file`. Run `./mirsox verify-backup` to check files and installation identity offline.
 
 ## [0.2.1] - 2027-01-02
 

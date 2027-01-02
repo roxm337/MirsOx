@@ -214,7 +214,7 @@ Each production service has a limit of 512 processes and threads combined. Core 
 
 ## Backup and disaster recovery
 
-With the production profile, use [`./mirsox backup` and `./mirsox restore`](production.md#back-up-and-restore). They run the same steps.
+For encrypted production backups and offline verification, follow [Back up and restore](production.md#back-up-and-restore).
 
 Back up the running deployment from the project root. Use a new directory for each backup. The command streams a PostgreSQL archive to disk, checks its directory of contents and saves the policy checkpoint, site configuration and SHA-256 checksums. Repeat the backup if a concurrent policy publication interrupts it.
 
