@@ -208,6 +208,10 @@ networks:
 
 Docker must recreate the network, so run `docker compose down` and start the stack again. Volumes stay. Then check in Traffic explorer that two IPv6 visitors from different networks have different client addresses. Limits, quotas and bans count one /64 network as one client.
 
+## Security monitoring and resource limits
+
+Each production service has a limit of 512 processes and threads combined. Core dumps are disabled. PostgreSQL closes control and collector connections left idle inside a transaction for 60 seconds. Use `docker stats` to monitor process counts and check capacity before increasing worker counts.
+
 ## Backup and disaster recovery
 
 With the production profile, use [`./mirsox backup` and `./mirsox restore`](production.md#back-up-and-restore). They run the same steps.

@@ -179,6 +179,13 @@ def weaknesses(services, shipped):
             yield f"Missing production service: {name}"
             continue
         service, usual = services[name], shipped.get(name, {})
+        if usual.get("pids_limit"):
+            limit = service.get("pids_limit") or 0
+            if not 0 < limit <= usual["pids_limit"]:
+                yield f"{name}: keep the production process limit"
+            core_limit = service.get("ulimits", {}).get("core")
+            if core_limit != usual["ulimits"]["core"]:
+                yield f"{name}: keep core dumps disabled"
         if service.get("image") != usual.get("image") or (
             service.get("build") and not usual.get("build")
         ):

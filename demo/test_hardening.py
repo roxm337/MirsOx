@@ -100,12 +100,16 @@ class Hardening(unittest.TestCase):
 
         original = render({})
         self.assertFalse(list(self.cli.deployment_problems(original, original)))
+        for name in (*self.cli.SERVICES, *self.cli.STORES):
+            self.assertEqual(original["services"][name]["pids_limit"], 512)
         for service in ("cache", "limits"):
             self.assertNotIn(
                 "redis_metrics",
                 [entry["source"] for entry in original["services"][service]["secrets"]],
             )
         for override in [
+            {"services": {"agent": {"pids_limit": -1}}},
+            {"services": {"control": {"ulimits": {"core": 1024}}}},
             {"networks": {"storage": {"internal": False}}},
             {"services": {"db": {"networks": ["edge"]}}},
             {"services": {"gateway": {"networks": ["enforcement"]}}},

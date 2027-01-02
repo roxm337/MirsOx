@@ -1,27 +1,43 @@
 # Production profile, on top of compose.yaml. ./mirsox init selects both in .env.
 # Needs Docker Compose 2.24.4 or newer. Put your own changes in config/compose.yaml.
+x-bounds: &bounds
+  pids_limit: 512
+  ulimits:
+    core: 0
+
 services:
+  agent:
+    <<: *bounds
+  collector:
+    <<: *bounds
+  db:
+    <<: *bounds
   # No sample applications.
   catalog: !reset null
   forum: !reset null
 
   # Only control needs the plaintext Redis monitoring credential.
   cache:
+    <<: *bounds
     secrets: !override [redis_acl]
   limits:
+    <<: *bounds
     secrets: !override [limits_acl]
 
   bootstrap:
+    <<: *bounds
     volumes:
       - ./config/sites.toml:/config/sites.toml:ro
 
   # Named accounts only. The shared tokens are off and never created.
   control:
+    <<: *bounds
     environment:
       WAF_SHARED_TOKENS: "0"
     secrets: !override [db_control, redis_control, redis_metrics, policy_signing]
 
   gateway:
+    <<: *bounds
     depends_on: !override
       agent: {condition: service_healthy}
     # config/compose.yaml adds the networks of applications that run in containers.

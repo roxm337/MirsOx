@@ -4,6 +4,10 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Security
+
+- Production services limit process counts and disable core dumps. PostgreSQL closes idle service transactions after 60 seconds.
+
 ## [0.2.1] - 2027-01-02
 
 **Updating from 0.1.2:** version 0.2.0 was prepared and never published, so its changes below are new to you too. Follow the update steps there and use 0.2.1 as the version.
