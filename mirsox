@@ -179,6 +179,13 @@ def weaknesses(services, shipped):
             yield f"Missing production service: {name}"
             continue
         service, usual = services[name], shipped.get(name, {})
+        if usual.get("pids_limit"):
+            limit = service.get("pids_limit") or 0
+            if not 0 < limit <= usual["pids_limit"]:
+                yield f"{name}: keep the production process limit"
+            core_limit = service.get("ulimits", {}).get("core")
+            if core_limit != usual["ulimits"]["core"]:
+                yield f"{name}: keep core dumps disabled"
         if service.get("image") != usual.get("image") or (
             service.get("build") and not usual.get("build")
         ):
@@ -1636,16 +1643,29 @@ def install(names, cert, key, live):
 # backup and restore
 
 
-def recovery(action, target):
+def recovery(action, target, key=None):
     ready()
-    result = run(
-        *(sys.executable, "demo/recovery.py", action, str(target)),
+    with subprocess.Popen(
+        (
+            *(sys.executable, "demo/recovery.py", action, str(target)),
+            *(("--key-file", str(Path(key).absolute())) if key else ()),
+        ),
+        cwd=ROOT,
         env={**os.environ, "WAF_SITES_FILE": "config/sites.toml"},
-        check=False,
-    )
-    if result.returncode:
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as script:
+        try:
+            errors = script.communicate()[1]
+        except KeyboardInterrupt:
+            # Killing it, as subprocess.run does, would leave its unencrypted copy behind.
+            script.terminate()
+            script.wait()
+            raise
+    if script.returncode:
         # What Docker or PostgreSQL said stands above the traceback of the script.
-        said, _, trace = result.stderr.partition("Traceback (most recent call last):")
+        said, _, trace = errors.partition("Traceback (most recent call last):")
         lines = [*said.strip().splitlines()[-10:], *trace.strip().splitlines()[-1:]]
         raise Problem("\n".join(lines) or "Recovery failed")
 
@@ -1654,7 +1674,7 @@ def backup(args):
     now = datetime.now(timezone.utc)  # noqa: UP017 (also runs on Python 3.9)
     stamp = now.strftime("%Y%m%d-%H%M%S")
     target = args.folder or f".runtime/backup-{stamp}"
-    recovery("backup", target)
+    recovery("backup", target, args.key_file)
     print(f"Saved to {target}. Copy it to another host")
     print(
         "Also keep .env, config and the keys in .runtime. The backup is useless without them"
@@ -1665,8 +1685,13 @@ def restore(args):
     ready()
     production_services()
     compose("up", "-d", "--no-build", "--wait", "db")
-    recovery("restore", args.folder)
+    recovery("restore", args.folder, args.key_file)
     print("Restored. Run ./mirsox up")
+
+
+def verify_backup(args):
+    recovery("verify", args.folder, args.key_file)
+    print("Backup checksums and installation identity match")
 
 
 def metrics(args):
@@ -1693,7 +1718,9 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     def command(function, text):
-        made = commands.add_parser(function.__name__, help=text, description=text)
+        made = commands.add_parser(
+            function.__name__.replace("_", "-"), help=text, description=text
+        )
         made.set_defaults(function=function)
         return made
 
@@ -1762,8 +1789,18 @@ def arguments():
     pem.add_argument("--cert", help="PEM file with the certificate and its chain")
     pem.add_argument("--key", help="PEM file with the private key")
     pem.add_argument("--certbot", action="store_true", help="for a certbot deploy hook")
-    command(backup, "Save the database and policies").add_argument("folder", nargs="?")
-    command(restore, "Load a backup into an empty database").add_argument("folder")
+    save = command(backup, "Save the database and policies")
+    save.add_argument("folder", nargs="?")
+    load = command(restore, "Load a backup into an empty database")
+    load.add_argument("folder")
+    inspect = command(
+        verify_backup, "Check backup integrity and identity without starting Docker"
+    )
+    inspect.add_argument("folder")
+    for operation in (save, load, inspect):
+        operation.add_argument(
+            "--key-file", help="private key file for GnuPG symmetric encryption"
+        )
     return parser.parse_args()
 
 

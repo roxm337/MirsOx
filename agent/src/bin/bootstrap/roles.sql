@@ -11,6 +11,8 @@ BEGIN
             service, current_setting('waf.' || service));
     END LOOP;
 END $$;
+ALTER ROLE waf_control SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE waf_collector SET idle_in_transaction_session_timeout = '60s';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE TEMPORARY ON DATABASE waf FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM waf_control, waf_collector;

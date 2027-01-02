@@ -957,9 +957,13 @@ class Recovering(unittest.TestCase):
             (f"{trace}ValueError: Restore requires an empty database", 1),
             ("", 1),
         ):
-            done = SimpleNamespace(returncode=1, stderr=error)
-            command.run = mock.Mock(return_value=done)
-            with self.assertRaises(command.Problem) as raised:
+            script = mock.MagicMock(returncode=1)
+            script.__enter__.return_value = script
+            script.communicate.return_value = ("", error)
+            with (
+                mock.patch.object(command.subprocess, "Popen", return_value=script),
+                self.assertRaises(command.Problem) as raised,
+            ):
                 command.recovery("backup", "x")
             text = str(raised.exception)
             self.assertEqual(len(text.splitlines()), expected, text)

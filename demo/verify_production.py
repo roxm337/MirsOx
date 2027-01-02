@@ -317,6 +317,11 @@ def first_site(server):
         container = server.compose("ps", "-q", name)
         inspected = json.loads(docker("inspect", container))[0]
         options = inspected["HostConfig"]
+        assert options["PidsLimit"] == 512, name
+        assert any(
+            limit["Name"] == "core" and limit["Soft"] == limit["Hard"] == 0
+            for limit in options["Ulimits"]
+        ), name
         assert inspected["Config"]["User"].split(":")[0] in ("101", "10001")
         assert options["ReadonlyRootfs"] and not options["Privileged"], name
         assert "ALL" in options["CapDrop"], name

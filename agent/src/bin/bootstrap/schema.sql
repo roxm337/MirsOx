@@ -189,3 +189,17 @@ CREATE TABLE IF NOT EXISTS feed_reports (
     site text NOT NULL, source text NOT NULL, at timestamptz NOT NULL DEFAULT now(), client text
 );
 CREATE UNIQUE INDEX IF NOT EXISTS feed_reports_client ON feed_reports(site,source,client);
+
+-- Only expired records may be pruned by the collection service.
+CREATE OR REPLACE FUNCTION guard_log_retention() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF current_user = 'waf_collector' AND OLD.at >= now() - interval '90 days' THEN
+        RAISE EXCEPTION 'Log retention period has not expired' USING ERRCODE = '42501';
+    END IF;
+    RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER audit_retention BEFORE DELETE ON audit
+    FOR EACH ROW EXECUTE FUNCTION guard_log_retention();
+CREATE OR REPLACE TRIGGER access_retention BEFORE DELETE ON access_log
+    FOR EACH ROW EXECUTE FUNCTION guard_log_retention();

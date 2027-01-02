@@ -67,6 +67,12 @@ def run(dest):
     )
     eventually(lambda: site()["agent_revision"] == 2)
     recovery.backup(dest)
+    key = dest.parent / "backup.key"
+    key.write_text(secrets.token_hex(32))
+    key.chmod(0o600)
+    encrypted = dest.parent / "protected"
+    recovery.encrypted("backup", encrypted, key)
+    recovery.encrypted("verify", encrypted, key)
     try:
         recovery.restore(dest)
     except ValueError as exc:
@@ -85,7 +91,7 @@ def run(dest):
     else:
         raise AssertionError("Damaged backup accepted")
     pin.write_bytes(saved)
-    recovery.restore(dest)
+    recovery.encrypted("restore", encrypted, key)
     show = ("run", "--rm", "-T", "--no-deps", "bootstrap", "bootstrap", "checkpoint")
     assert recovery.run(*show) == saved
     up()

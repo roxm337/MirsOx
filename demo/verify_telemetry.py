@@ -344,7 +344,15 @@ def quota_store():
     compose("restart", "-t", "2", "limits")
     eventually(lambda: warned("quota_reset"))
     assert metric('waf_redis_start_time_seconds{store="limits"}') > started
-    assert curl("/login") == 200
+
+    # Control can observe the restart before the agent reconnects. Only a
+    # fail-closed response is transient. A retained quota (429) must fail.
+    def quota_ready():
+        code = curl("/login")
+        assert code in (200, 503), code
+        return code == 200
+
+    eventually(quota_ready, 10)
     stages = 'waf_stage_duration_seconds_count{stage="redis_limits"}'
     eventually(lambda: metric(stages))
     buckets = 'waf_stage_duration_seconds_bucket{stage="redis_limits",le="+Inf"}'
