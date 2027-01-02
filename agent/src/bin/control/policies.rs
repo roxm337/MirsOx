@@ -176,6 +176,13 @@ pub(super) fn candidate(data: Update, site: &Site) -> Api<(i64, Value, String)> 
         .crs
         .ends_in_time(now())
         .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    // Stored policies keep working, so only a new one is refused.
+    if data.policy.covers_everyone() {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "An extra IP range of /0 covers every visitor. Use the mode of the filter instead",
+        ));
+    }
     let policy = validate(data.policy, site)
         .map_err(|detail| Error(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     Ok((data.expected_revision, policy, data.note))

@@ -47,6 +47,15 @@ impl<'de> Deserialize<'de> for Ranges {
             ) -> Result<Ranges, A::Error> {
                 let mut ranges = Ranges::default();
                 while let Some(net) = seq.next_element::<IpNet>()? {
+                    // Clients with an IPv4 address never appear in the IPv6 notation for it.
+                    let net = match net {
+                        IpNet::V6(n) if n.prefix_len() >= 96 => n
+                            .network()
+                            .to_ipv4_mapped()
+                            .and_then(|v4| ipnet::Ipv4Net::new(v4, n.prefix_len() - 96).ok())
+                            .map_or(net, IpNet::V4),
+                        other => other,
+                    };
                     match net {
                         IpNet::V4(n) => ranges.v4.push((n.network().into(), n.broadcast().into())),
                         IpNet::V6(n) => ranges.v6.push((n.network().into(), n.broadcast().into())),
@@ -466,6 +475,23 @@ mod tests {
         );
         assert_eq!(old.lookup("192.0.2.1".parse().unwrap(), 101), ["a"]);
         assert_eq!(old.refresh("{}").unwrap().active_count(101), 0);
+    }
+
+    #[test]
+    fn ranges_in_ipv6_notation_match_ipv4_clients() {
+        let ranges: Ranges = serde_json::from_str(
+            r#"["::ffff:192.0.2.0/120","::ffff:198.51.100.7/128","2001:db8::/32"]"#,
+        )
+        .unwrap();
+        for (ip, found) in [
+            ("192.0.2.9", true),
+            ("192.0.3.9", false),
+            ("198.51.100.7", true),
+            ("198.51.100.8", false),
+            ("2001:db8::1", true),
+        ] {
+            assert_eq!(ranges.contains(ip.parse().unwrap()), found, "{ip}");
+        }
     }
 
     #[test]

@@ -5,12 +5,17 @@ x-logging: &logging
   driver: json-file
   options: {max-size: 10m, max-file: "3"}
 
+x-restricted: &restricted
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+
 x-runtime: &runtime
+  <<: *restricted
   logging: *logging
   image: mirsox-agent:dev
   pull_policy: never
   user: "10001:10001"
-  read_only: true
 
 services:
   db:
@@ -60,6 +65,8 @@ services:
 
   bootstrap:
     <<: *runtime
+    # Bootstrap initializes volume ownership before the unprivileged services start.
+    cap_drop: []
     secrets: [db_password, db_control, db_collector, policy_signing]
     user: "0:0"
     command: [bootstrap]
@@ -138,6 +145,8 @@ services:
       start_period: 60s
 
   agent:
+    <<: *restricted
+    user: "101:101"
     logging: *logging
     secrets: [redis_agent, redis_limits, policy_verify]
     environment:
@@ -158,7 +167,6 @@ services:
       - socket:/run/waf
       - intel:/run/intel
     networks: [enforcement]
-    read_only: true
     healthcheck:
       test: [CMD, healthcheck, agent]
       interval: 2s

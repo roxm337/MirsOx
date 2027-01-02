@@ -5,6 +5,12 @@ services:
   catalog: !reset null
   forum: !reset null
 
+  # Only control needs the plaintext Redis monitoring credential.
+  cache:
+    secrets: !override [redis_acl]
+  limits:
+    secrets: !override [limits_acl]
+
   bootstrap:
     volumes:
       - ./config/sites.toml:/config/sites.toml:ro

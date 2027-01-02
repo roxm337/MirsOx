@@ -38,6 +38,7 @@ jobs:
           - verify_exceptions
           - verify_feeds
           - verify_rules
+          - verify_canary
           - verify_loader
           - verify_production
           - verify_rollback

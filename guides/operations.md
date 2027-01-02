@@ -51,6 +51,7 @@ The control service checks these conditions every five seconds and never needs P
 | `ban_store_full` | The ban store uses over 90% of its memory. New bans fail when it is full. |
 | `certificate` | The certificate that visitors of a site get ends within 14 days, or has ended. [Renew it](production.md#renew-certificates). |
 | `ip_lists` | An IP list changed abnormally and [waits for review](ip-intelligence.md#review-an-abnormal-change). The former version applies until it expires. |
+| `ip_lists_expired` | No new version of an IP list arrived before the last one expired, so it matches no visitor. [Check the download](ip-intelligence.md). |
 | `crs_exceptions` | The latest [CRS exceptions](policies.md#correct-a-false-block) or [observed routes](policies.md#observe-crs-on-a-route) could not be loaded, or have waited for over 90 seconds. The former ones still apply. The gateway or agent log has the reason. |
 | `quota_evictions`, `quota_reset` | Quotas were forgotten because the store was full or restarted |
 
@@ -104,7 +105,16 @@ scrape_configs:
 
 The console is published only on the server's loopback address, so a Prometheus container must join the `mirsox_management` network. Set its target to `control:8000`, add `control` to [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer) and recreate the control service. Keep the management listener private.
 
-**Change the token** without missing a scrape. The file can hold two tokens, one per line. Changes take effect without a restart. Each token needs at least 32 characters and must differ from the shared tokens. Otherwise the control service refuses to start the next time.
+**Change the token** without missing a scrape. In production, run these commands from the installation directory. Staging adds a second token without printing it. Both tokens work until you finish or cancel.
+
+```sh
+./mirsox metrics stage
+tail -n 1 .runtime/metrics/token | sudo install -m 0400 -o prometheus /dev/stdin /etc/prometheus/mirsox_token
+```
+
+Check that Prometheus has loaded the new file and that the target is up. Run `./mirsox metrics finish` to revoke the old token. To abandon the move, restore the first line to the scraper instead and run `./mirsox metrics cancel`. The overlap has no automatic expiry. These commands rotate only the Prometheus credential.
+
+For the demo profile, change the token manually. The file can hold two tokens, one per line. Changes take effect without a restart. Each token needs at least 32 characters and must differ from the shared tokens. Otherwise the control service refuses to start the next time.
 
 ```sh
 cd .runtime/metrics
@@ -141,7 +151,7 @@ nginx counts finished requests in memory. The readiness check passes that number
 | `waf_crs_evidence_missing_total` | CRS blocks stored without the rule behind them |
 | `waf_crs_evidence_pending`, `waf_crs_evidence_dropped_total` | Requests waiting for their record, and evidence dropped because too many were waiting |
 
-Open requests, readiness checks and refused TLS handshakes are not counted. A loss is reported after two checks agree. Requests that finish between the last check and a gateway restart cannot be compared, because the counter starts again. If the collector was also away for more than 30 seconds, the period is listed as unverified. The totals are kept on the event buffer volume.
+Open requests, readiness checks and refused TLS handshakes are not counted. A loss is reported after two checks agree. Requests that finish between the last check and a gateway restart cannot be compared, because the counter starts again. If the collector was also away for more than 30 seconds, the period is listed as unverified. So is the time since the last status of a collector that does not answer. The totals are kept on the event buffer volume.
 
 ## Request diagnostics and overload protection
 

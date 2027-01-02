@@ -1,6 +1,7 @@
 WITH period AS MATERIALIZED (
     SELECT action,reason,route,client,ms,sent,country,crs->'rules'->0->>'category' AS category
     FROM traffic WHERE site=$1 AND at>now()-$2::bigint*interval '1 second' AND at<=now()
+        AND at>coalesce((SELECT discarded_through FROM traffic_cutoffs WHERE site=$1),'-infinity')
 )
 SELECT json_build_object(
     'start',now()-$2::bigint*interval '1 second','end',now(),

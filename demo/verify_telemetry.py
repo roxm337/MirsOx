@@ -278,10 +278,26 @@ def coverage():
     after = resources()["collection"]
     assert after["coverage"]["missing"] == 0 and not after["gaps"], after
 
+    # Docker can stop the check at any moment, and the folder of its notes can fill up.
+    # It starts again from here, without taking its own earlier requests for lost records.
+    for damage in ("rm /tmp/waf-probes", "echo '1 x' > /tmp/waf-probes"):
+        epoch = resources()["collection"]["coverage"]["epoch"]
+        raw("exec", "-T", "gateway", "sh", "-c", damage)
+        eventually(
+            lambda e=epoch: resources()["collection"]["coverage"]["epoch"] != e, 20
+        )
+        assert curl("/after-damage") == 200
+        time.sleep(11)
+        after = resources()["collection"]
+        assert after["coverage"]["missing"] == 0 and not after["gaps"], after
+
     compose("stop", "-t", "5", "collector")
     for _ in range(12):
         assert curl("/unrecorded") == 200
     eventually(lambda: warned("collector"), 40)
+    # Until it returns, nobody knows what is missing. The console says so.
+    [gap] = json.loads(fetch("v1/sites/shop/overview?window=1h"))["gaps"]
+    assert gap["cause"] == "unverified" and gap["to"] - gap["from"] < 60, gap
     restart("collector")
     eventually(lambda: metric("waf_records_missing_total") == 12, 40)
     new_workers()

@@ -252,7 +252,14 @@ impl Coverage {
     /// `epoch` identifies the nginx process, whose counter starts at zero.
     pub fn probe(&mut self, epoch: u64, count: u64, now: u64) -> Option<Gap> {
         let mut gap = None;
-        if epoch != self.epoch || count < self.counted {
+        // nginx updates its totals one after another, so the same process can report a little
+        // less than before. Taking that for a restart would count its requests twice.
+        let count = if epoch == self.epoch {
+            count.max(self.counted)
+        } else {
+            count
+        };
+        if epoch != self.epoch {
             // While this process was here, a silent gateway means that there were no requests.
             if self.last > 0 && !self.present && now.saturating_sub(self.last) > SILENCE {
                 gap = Some(Gap {
@@ -339,6 +346,22 @@ mod coverage_tests {
         assert_eq!(c.probe(7, 10, 115), None);
         assert_eq!(c.probe(7, 13, 120), None);
         assert_eq!(c.missing, 0);
+    }
+
+    #[test]
+    fn a_lower_count_of_the_same_process_is_not_a_restart() {
+        let mut c = Coverage::default();
+        c.probe(7, 0, 100);
+        receive(&mut c, 50);
+        assert_eq!(c.probe(7, 50, 105), None);
+        assert_eq!(c.probe(7, 48, 110), None);
+        receive(&mut c, 2);
+        assert_eq!(c.probe(7, 52, 115), None);
+        assert_eq!(c.probe(7, 52, 120), None);
+        assert_eq!((c.requests, c.received, c.missing), (52, 52, 0));
+        // A loss after that still shows.
+        assert_eq!(c.probe(7, 55, 125), None);
+        assert_eq!(c.probe(7, 55, 130).unwrap().events, 3);
     }
 
     #[test]
