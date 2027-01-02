@@ -32,6 +32,10 @@ Put MirsOx in front of one or more web applications. Each request is inspected a
 
 ## Quick start
 
+For a production site, follow [Install on a server](guides/production.md) and run `./mirsox setup` with Python 3.11 or newer. The [browser wizard](guides/production.md#browser-setup) walks through connection settings, certificates, checks and deployment. Run it again to manage existing sites.
+
+### Local demo
+
 You need Docker Compose v2, Python 3.9 or newer, and OpenSSL with Ed25519 support.
 
 ```sh

@@ -1713,6 +1713,15 @@ def metrics(args):
     print(f"Metrics rotation: {args.action}. Active tokens: {len(tokens)}")
 
 
+def setup(args):
+    import runpy
+
+    if sys.version_info < (3, 11):  # noqa: UP036 - CLI also supports Python 3.9
+        raise Problem("The setup wizard needs Python 3.11 or newer")
+    wizard = runpy.run_path(str(ROOT / "deploy/wizard/server.py"))
+    wizard["serve"](sys.modules[__name__], args.port)
+
+
 def arguments():
     parser = argparse.ArgumentParser(prog="./mirsox", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
@@ -1724,6 +1733,12 @@ def arguments():
         made.set_defaults(function=function)
         return made
 
+    wizard = command(
+        setup, "Open a temporary local setup and site configuration wizard"
+    )
+    wizard.add_argument(
+        "--port", type=int, default=18091, help="loopback port (default 18091)"
+    )
     rotation = command(
         metrics, "Rotate the Prometheus token without restarting control"
     )
@@ -1822,7 +1837,7 @@ def main():
             urgent=chosen.command in ("certificate", "rollback"),
         )
         locked = os.environ.get("MIRSOX_UPDATING")
-        if chosen.command == "check" or locked or not RUNTIME.exists():
+        if chosen.command in ("check", "setup") or locked or not RUNTIME.exists():
             chosen.function(chosen)
         else:
             with alone():

@@ -4,6 +4,10 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- `./mirsox setup` launches a temporary [browser wizard](guides/production.md#browser-setup) for site configuration, certificates and deployment. It requires Python 3.11 or newer.
+
 ## [0.2.1] - 2027-01-02
 
 **Updating from 0.1.2:** version 0.2.0 was prepared and never published, so its changes below are new to you too. Follow the update steps there and use 0.2.1 as the version.

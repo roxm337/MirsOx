@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Site setup · MirsOx</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="/icon.svg" alt="" />MirsOx<span id="mode">Site setup</span>
+      </div>
+      <div class="session">
+        <span class="local">Local session</span>
+        <button id="close" type="button" class="secondary">
+          End session
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m5-13 5 5-5 5m-6-5h11"
+            />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <nav aria-label="Setup progress"><ol id="steps"></ol></nav>
+      <div id="content">
+        <div class="heading">
+          <div>
+            <p id="position">Connecting…</p>
+            <h1 tabindex="-1" id="title">Connecting to MirsOx</h1>
+            <p id="intro"></p>
+          </div>
+          <svg class="art" viewBox="0 0 226 154" aria-hidden="true">
+            <defs>
+              <pattern
+                id="dots"
+                width="11"
+                height="11"
+                patternUnits="userSpaceOnUse"
+              >
+                <circle cx="5" cy="5" r=".95" fill="#d2ddf6" />
+              </pattern>
+              <linearGradient id="face" x2=".9" y2="1">
+                <stop stop-color="#829cff" />
+                <stop offset="1" stop-color="#354ad7" />
+              </linearGradient>
+              <linearGradient id="top" x2=".2" y2="1">
+                <stop stop-color="#f8fcff" />
+                <stop offset="1" stop-color="#d0deff" />
+              </linearGradient>
+              <g
+                id="layer"
+                stroke-linejoin="round"
+                stroke="#829cf4"
+                stroke-width="1.25"
+              >
+                <path d="M49 68v13l63 34 64-34V68" fill="#a2bafb" />
+                <path d="M49 68v13l63 34v-13" fill="#e1ebff" />
+                <path d="M49 68l63-34 64 34-64 34Z" fill="url(#top)" />
+                <path
+                  d="m59 79 21 11"
+                  stroke="#617ce4"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                />
+                <path
+                  d="m145 90 5-3m6-3 5-3"
+                  stroke="white"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                />
+              </g>
+            </defs>
+            <rect width="226" height="154" fill="url(#dots)" />
+            <path
+              d="M5 105h21l42-23m91-11 39-23h22M21 36l54 28m77 36 43 24h25"
+              stroke="#7894f5"
+              stroke-width="1.4"
+              fill="none"
+              stroke-dasharray="4 4"
+            />
+            <g fill="white" stroke="#7792f1" stroke-width="2">
+              <circle cx="8" cy="105" r="3" />
+              <circle cx="218" cy="48" r="3" />
+              <circle cx="218" cy="124" r="3" />
+              <circle cx="21" cy="36" r="3" />
+            </g>
+            <path d="M43 108l69 39 73-39-73-35Z" fill="#edf1ff" />
+            <use href="#layer" y="25" />
+            <use href="#layer" y="4" />
+            <path
+              d="M117 7q19 13 36 15v22q0 32-36 51l-7-2-29-66 25-11Z"
+              fill="#344ac8"
+            />
+            <path
+              d="M110 5Q93 20 74 22v21q0 31 36 50 36-19 36-50V22Q128 21 110 5Z"
+              fill="url(#face)"
+              stroke="#435bd8"
+              stroke-width="1.5"
+            />
+            <path
+              d="M110 12Q94 24 80 27v16q0 26 30 43 30-17 30-43V27Q126 24 110 12Z"
+              fill="none"
+              stroke="#a9c5ff"
+            />
+            <path
+              d="m95 47 11 11 20-22"
+              stroke="white"
+              stroke-width="6"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M174 15v12m-6-6h12M37 64v8m-4-4h8"
+              stroke="#00b8cb"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </div>
+        <form id="form" hidden>
+          <section id="resume" hidden>
+            <p>
+              Keep <code>config/sites.toml</code> and finish initialization. You
+              can review and edit your sites before deployment.
+            </p>
+            <details>
+              <summary>View existing sites.toml</summary>
+              <pre id="existing"></pre>
+            </details>
+          </section>
+          <section id="site" hidden>
+            <p class="notice" id="found" hidden></p>
+            <label for="host">Public hostname</label>
+            <div class="field">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20ZM22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0"
+                /></svg
+              ><input
+                id="host"
+                required
+                placeholder="shop.example.com"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                maxlength="253"
+              />
+            </div>
+            <small>Enter the domain only, without https:// or a path.</small>
+            <label for="name">Site ID</label>
+            <div class="field">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></svg
+              ><input
+                id="name"
+                title="Start with a lowercase letter. Use lowercase letters, digits or hyphens."
+                required
+                pattern="[a-z][a-z0-9\-]{0,31}"
+                maxlength="32"
+                placeholder="shop"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
+            <small
+              >Used in policies and files. This ID is permanent once
+              saved.</small
+            >
+          </section>
+          <section id="origin" hidden>
+            <label for="address">Application URL</label>
+            <div class="field">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 4a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"
+                /></svg
+              ><input
+                id="address"
+                required
+                type="url"
+                placeholder="https://10.0.0.5:8443"
+                spellcheck="false"
+                autocomplete="off"
+              />
+            </div>
+            <small
+              >Use a private address or a Docker service such as
+              http://shop-app:8000.</small
+            >
+            <div id="tlsRow">
+              <label for="tls">Application certificate name</label>
+              <input
+                id="tls"
+                placeholder="shop.internal.example"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <small>Required when connecting to an IP over HTTPS.</small>
+            </div>
+            <p class="notice" id="cleartext" hidden>
+              HTTP sends unencrypted traffic to the application. Use it only on
+              a trusted private network.
+            </p>
+            <div id="netRow">
+              <label for="network">Docker network <em>Optional</em></label>
+              <input
+                id="network"
+                placeholder="shop_default"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <small
+                >Enter the existing network shared with your application.</small
+              >
+            </div>
+          </section>
+          <section id="review" hidden>
+            <dl id="summary"></dl>
+            <details>
+              <summary>Preview sites.toml</summary>
+              <pre id="preview"></pre>
+            </details>
+            <p class="notice" id="reviewNote"></p>
+          </section>
+          <section id="edit" hidden>
+            <div class="bar">
+              <b>Configured sites</b
+              ><button id="add" type="button" class="secondary">
+                + Add site
+              </button>
+            </div>
+            <div id="sites"></div>
+            <details id="advanced">
+              <summary>Advanced configuration</summary>
+              <label for="config">config/sites.toml</label>
+              <textarea
+                id="config"
+                rows="14"
+                spellcheck="false"
+                autocomplete="off"
+              ></textarea>
+            </details>
+            <small
+              >Saving updates the configuration file. Running services keep
+              their current settings until deployment.</small
+            >
+          </section>
+          <section id="certificate" hidden>
+            <p id="build" class="notice" hidden>
+              Using a Git checkout? Build the agent before installing
+              certificates with <code>docker compose build agent</code> in the
+              installation folder.
+            </p>
+            <label for="chain">Certificate chain (.pem or .crt)</label>
+            <input type="file" id="chain" required />
+            <label for="key">Private key (.pem or .key)</label>
+            <input type="file" id="key" required />
+            <p class="notice">
+              MirsOx checks the pair and installs it for all matching sites. A
+              live gateway reloads immediately.
+            </p>
+            <button id="skip" type="button" class="plain">
+              Certificates already installed →
+            </button>
+          </section>
+          <section id="deploy" hidden>
+            <ul id="checklist">
+              <li>Production services and network isolation</li>
+              <li>Site configuration and certificates</li>
+              <li>Connectivity to applications</li>
+            </ul>
+            <div id="results"></div>
+            <div id="approval" hidden>
+              <p class="good" id="passed">All checks passed</p>
+              <label class="confirm"
+                ><input type="checkbox" required id="approve" />I understand
+                that applying this configuration starts or restarts services and
+                may briefly interrupt traffic.</label
+              >
+            </div>
+          </section>
+          <section id="done" hidden>
+            <p class="good">Gateway checks passed</p>
+            <p>
+              For a new installation, enroll the first owner in the server
+              terminal. Replace <code>alice</code> with your account name.
+            </p>
+            <pre>docker compose exec control control account enroll alice</pre>
+            <p>
+              Open the Operations console on the server’s loopback address. The
+              default is <code>http://127.0.0.1:18090</code>.
+            </p>
+          </section>
+          <section id="adoption" hidden>
+            <p class="notice" id="adoptionNote"></p>
+            <label class="confirm"
+              ><input type="checkbox" required id="adopt" />Keep the existing
+              accounts, policies and events, and disable shared tokens.</label
+            >
+          </section>
+          <p role="alert" id="error" hidden></p>
+          <div class="actions">
+            <button id="back" type="button" class="secondary">Back</button
+            ><button id="next" type="submit">Continue →</button>
+          </div>
+        </form>
+        <p id="fatal" role="alert" hidden></p>
+      </div>
+      <p role="status" id="status"></p>
+      <footer>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="5" y="10" width="14" height="11" rx="3" />
+          <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" /></svg
+        >Local setup closes after 15 minutes of inactivity
+      </footer>
+    </main>
+  </body>
+</html>

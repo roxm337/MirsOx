@@ -60,7 +60,7 @@ jobs:
       - name: Python lint
         run: uvx ruff@0.17.8 check demo deploy mirsox
       - name: Console syntax
-        run: for file in control/static/*.js; do node --check "$file"; done
+        run: for file in control/static/*.js deploy/wizard/*.js; do node --check "$file"; done
 
   image:
     name: Build image
