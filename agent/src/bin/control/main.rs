@@ -47,6 +47,7 @@ struct Services {
     viewers: Arc<Semaphore>,
     cache: ConnectionManager,
     shared: Option<accounts::Shared>,
+    confirmed: accounts::Confirmed,
     feeds: feeds::Handle,
     intel: reqwest::Client,
     report_hook: Option<monitoring::Hook>,
@@ -162,22 +163,43 @@ fn now() -> u64 {
         .as_secs()
 }
 
-async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response {
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !allowed_host(&app.0.hosts, host) {
-        return StatusCode::BAD_REQUEST.into_response();
+fn request_allowed(hosts: &[String], headers: &axum::http::HeaderMap, path: &str) -> bool {
+    let mut names = headers.get_all(header::HOST).iter();
+    let Some(host) = names.next().and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if names.next().is_some()
+        || !allowed_host(hosts, host)
+        || headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .nth(1)
+            .is_some()
+    {
+        return false;
     }
-    let mut slot = None;
-    let mut actor = None;
+    // Browsers send Fetch Metadata. CLI clients and scrapers can omit it.
+    // A link to the console is fine, but API requests belong to the console origin.
+    if path.starts_with("/v1/") || path == "/metrics" {
+        let mut sites = headers.get_all("sec-fetch-site").iter();
+        if let Some(site) = sites.next() {
+            return sites.next().is_none() && matches!(site.as_bytes(), b"same-origin" | b"none");
+        }
+    }
+    true
+}
+
+async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let path = req
         .extensions()
         .get::<axum::extract::OriginalUri>()
         .map_or(req.uri(), |u| &u.0)
         .path();
+    if !request_allowed(&app.0.hosts, req.headers(), path) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut slot = None;
+    let mut actor = None;
     // These routes use no read connection. Waiting for one would block console sign-ins
     // and leave a session open after its owner tried to sign out.
     let reads = !matches!(path, "/v1/session" | "/v1/sites");
@@ -186,14 +208,13 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
             .headers()
             .get(header::AUTHORIZATION)
             .map_or(&[][..], |v| v.as_bytes());
-        let (identity, operator) = match accounts::authorize(&app, supplied, path).await {
-            Ok(info) => info,
-            Err(e) => return e.into_response(),
-        };
-        if !operator
-            && req.method() != axum::http::Method::GET
-            && !(path == "/v1/session" && req.method() == axum::http::Method::DELETE)
-        {
+        let signing_out = path == "/v1/session" && req.method() == axum::http::Method::DELETE;
+        let (identity, operator) =
+            match accounts::authorize(&app, supplied, path, signing_out).await {
+                Ok(info) => info,
+                Err(e) => return e.into_response(),
+            };
+        if !operator && req.method() != axum::http::Method::GET && !signing_out {
             return FORBIDDEN.into_response();
         }
         actor = identity.name.clone();
@@ -224,12 +245,24 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
     {
         res = INVALID.into_response();
     }
+    res
+}
+
+// Outside auth so early errors, including rejected credentials, are covered too.
+async fn secure_response(mut res: Response) -> Response {
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    h.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    h.insert(
+        "cross-origin-resource-policy",
+        "same-origin".parse().unwrap(),
+    );
+    h.insert("cross-origin-opener-policy", "same-origin".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             .parse()
             .unwrap(),
     );
@@ -310,6 +343,7 @@ fn routes(app: App) -> Router {
                 .route("/overview", get(operations::overview)),
         )
         .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .layer(middleware::map_response(secure_response))
         .with_state(app)
 }
 
@@ -366,6 +400,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         viewers: Arc::new(Semaphore::new(VIEWERS)),
         cache,
         shared,
+        confirmed: Default::default(),
         feeds,
         publication: Mutex::new(()),
         republish: Notify::new(),
@@ -393,6 +428,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejected_requests_are_private() {
+        let response = secure_response(StatusCode::UNAUTHORIZED.into_response()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let headers = response.headers();
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
+    }
+
+    #[test]
+    fn console_request_boundaries() {
+        let hosts = console_hosts("").unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::HOST, "localhost".parse().unwrap());
+        assert!(request_allowed(&hosts, &headers, "/metrics"));
+        for site in ["same-origin", "none"] {
+            headers.insert("sec-fetch-site", site.parse().unwrap());
+            assert!(request_allowed(&hosts, &headers, "/v1/login"));
+        }
+        for site in ["same-site", "cross-site", "unknown"] {
+            headers.insert("sec-fetch-site", site.parse().unwrap());
+            assert!(request_allowed(&hosts, &headers, "/"));
+            assert!(!request_allowed(&hosts, &headers, "/v1/login"));
+            assert!(!request_allowed(&hosts, &headers, "/metrics"));
+        }
+        headers.remove("sec-fetch-site");
+        headers.append(header::AUTHORIZATION, "Bearer a".parse().unwrap());
+        assert!(request_allowed(&hosts, &headers, "/v1/session"));
+        headers.append(header::AUTHORIZATION, "Bearer b".parse().unwrap());
+        assert!(!request_allowed(&hosts, &headers, "/v1/session"));
+        headers.append(header::HOST, "localhost".parse().unwrap());
+        headers.remove(header::AUTHORIZATION);
+        assert!(!request_allowed(&hosts, &headers, "/"));
+    }
+
     #[test]
     fn console_accepts_only_listed_hosts() {
         let hosts = console_hosts("").unwrap();

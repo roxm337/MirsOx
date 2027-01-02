@@ -4,6 +4,19 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Security
+
+- Downloaded updates require signature verification. Production checks reject replacement service images and changes to private store networks, credentials and data mounts.
+- Rotate the [Prometheus credential](guides/operations.md) with `./mirsox metrics stage`, then `finish` or `cancel`. Production Redis containers no longer mount the monitoring password.
+
+- Production setup checks private file permissions and rejects unsafe service overrides before startup. The agent, collector and control service drop all Linux capabilities.
+- Production setup also rejects overrides that restore Linux capabilities, remove or unconfine security options, join host namespaces, add devices, mount the Docker socket or system folders, or publish the networks of the database and Redis through another container.
+- CRS evidence outlives other events. A flood of requests could push the record of an attack out of the traffic table.
+- Automatic bans keep up with more than 256 CRS blocks in two seconds.
+- The bootstrap steps for route changes drop root privileges before they read stored policies.
+- Extra IP ranges written as IPv4 addresses in IPv6 notation now match. A new policy cannot contain a range for every address.
+- Console responses include browser protections on authentication failures too. The management API rejects duplicate authorization headers and browser requests marked as coming from another origin.
+
 ### Added
 
 - [API inventory](guides/sites.md#api-inventory) shows traffic by endpoint template, method, media type and response class. Unknown paths are grouped by depth.
@@ -21,6 +34,23 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 - [Abnormal IP list changes](guides/ip-intelligence.md#review-an-abnormal-change) wait for an operator. Former versions can be restored, and a list can be suspended on every site.
 
 - Operators can [preview firewall rules](guides/policies.md#preview-changes-before-publishing) against recent site traffic before publishing or restoring a policy. The preview shows changes in custom blocks by route and reports missing evidence.
+
+- A [warning](guides/operations.md#warnings) when an IP list expires without a new version.
+
+### Changed
+
+- **System health** stays open during a database outage for people who are signed in with access to every site.
+
+- The console keeps unpublished policy changes when a session ends, and continues with them after the same person signs in again.
+
+- `./mirsox rollback` works while an application is down and reports it. An application that stops during `./mirsox up` no longer undoes the change.
+
+### Fixed
+
+- The console and reports list the time without a collector as unverified instead of showing it as quiet.
+- One damaged file in the event buffer no longer holds up the events behind it or keeps the collector from starting.
+- A readiness check that is stopped halfway no longer leads to falsely reported missing events.
+- A report that cannot be created for one site no longer holds up the reports of other sites.
 
 ## [0.2.0] - 2026-12-29
 

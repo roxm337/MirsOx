@@ -34,6 +34,53 @@ def redis(role, *args, server="cache", secret=None):
     ).stdout.strip()
 
 
+def retention(sql):
+    """A flood of ordinary requests pushes out old traffic, but not what CRS found."""
+    source = ROOT / "agent/src/bin"
+    prune = (source / "collector/prune.sql").read_text()
+    # The same statement with room for 100 events and 5 older ones with evidence.
+    for limit, small in (("250000", "100"), ("49999", "4")):
+        assert prune.count(limit) == 1
+        prune = prune.replace(limit, small)
+    queries = {
+        "report": "control/report.sql",
+        "ranks": "control/rankings.sql",
+        "series": "control/series.sql",
+    }
+    prepared = "".join(
+        f"PREPARE {name}(text,bigint) AS {(source / path).read_text()};\n"
+        for name, path in queries.items()
+    )
+    flood = """INSERT INTO traffic(site,request_id,at,client,method,route,status,action,reason,ms,crs)
+        SELECT 'flood','{0}-'||i,now()-interval '{1} seconds'+i*interval '1 millisecond','test',
+            'GET','pages',403,'blocked','inspection',1,{2} FROM generate_series(1,{3}) i;
+        """
+    found = sql(
+        "BEGIN;"
+        + flood.format("attack", 600, """'{"rules":[]}'""", 8)
+        + flood.format("old", 500, "NULL", 50)
+        + flood.format("new", 60, "NULL", 101)
+        + f"PREPARE prune(text[]) AS {prune};\n{prepared}"
+        + """EXECUTE prune('{flood}');
+        SELECT 'left',split_part(request_id,'-',1),count(*),min(split_part(request_id,'-',2)::int)
+            FROM traffic WHERE site='flood' GROUP BY 2 ORDER BY 2;
+        EXECUTE prune('{flood}');
+        SELECT 'again',count(*) FROM traffic WHERE site='flood';
+        EXECUTE ranks('flood',86400);
+        EXECUTE series('flood',86400);
+        EXECUTE report('flood',86400);
+        ROLLBACK;"""
+    ).splitlines()
+    rows = [line for line in found if "|" in line]
+    assert rows[:3] == ["left|attack|5|4", "left|new|100|2", "again|105"], found
+    # Statistics cover only the period with every event.
+    assert rows[3:5] == ["route|pages|100|100", "client|test|100|100"], found
+    assert sum(int(row.split("|")[-1]) for row in rows[5:]) == 100, found
+    report = json.loads(next(line for line in found if line.startswith("{")))
+    assert report["total"] == 100 and report["cutoff"], report
+    print("A flood keeps CRS evidence and complete statistics", flush=True)
+
+
 def run():
     for service in ["collector", "control", "agent"]:
         inside(service, "test ! -e /run/secrets/db_password")
@@ -84,6 +131,7 @@ def run():
     assert "NOPERM" in redis("agent", "SET", "waf:v1:shop:ban:192.0.2.1", "1")
     assert "NOPERM" in redis("control", "SET", "waf:v1:shop:applied", "42")
     assert "NOPERM" in redis("control", "GET", "waf:v1:shop:quota:a:b")
+    retention(sql)
     # Quota records live on their own server, with no access to bans or tickets.
     quota = "waf:v1:shop:quota:pages:192.0.2.1"
     assert "NOPERM" in redis("agent", "ZADD", quota, "1", "x")

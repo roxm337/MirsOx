@@ -56,6 +56,7 @@ let snapshot,
   loading = false,
   dirty = false,
   busy = false,
+  polling,
   toastTimer;
 const options = (entries, current) =>
   Object.entries(entries)
@@ -94,7 +95,7 @@ async function api(url, method = "GET", data) {
     cache: "no-store",
     signal: AbortSignal.timeout(10000),
   });
-  if (res.status === 401 && !$("app").hidden) location.reload();
+  if (res.status === 401 && !$("app").hidden) signedOut();
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     const detail = err.detail;
@@ -107,6 +108,17 @@ async function api(url, method = "GET", data) {
     throw Error(detail || "The management API is unavailable.");
   }
   return res.status === 204 ? null : res.json();
+}
+// The session ended. Keep unpublished changes in the page until the same person signs in.
+function signedOut() {
+  if (!dirty) return location.reload();
+  token = "";
+  syncStream();
+  $("drawer").close();
+  $("app").hidden = true;
+  $("gate").hidden = false;
+  $("loginError").textContent =
+    "Your session ended. Sign in again to continue with your unpublished changes.";
 }
 function toast(text) {
   clearTimeout(toastTimer);
@@ -415,7 +427,7 @@ async function investigate(reference) {
     "Client activity",
     `<div class="stack">
  <div><h3>${h(site.host)} · Last 7 days</h3>
- ${c.cutoff ? `<p>Storage limit reached. Records through ${stamp(c.cutoff)} were discarded.</p>` : ""}
+ ${c.cutoff ? `<p>Storage limit reached. Of the records through ${stamp(c.cutoff)}, only those with CRS evidence remain.</p>` : ""}
  ${pair("Client reference", reference)}${pair("Retained requests", num(c.total))}${pair("Denied", num(c.denied))}
  ${pair("Confirmed CRS blocks", num(c.crs))}${pair("Active incidents", num(c.incidents))}
  ${pair("First seen", stamp(c.first))}${pair("Last seen", stamp(c.last))}</div>
@@ -1779,7 +1791,7 @@ async function readStream(signal) {
       cache: "no-store",
       signal,
     });
-    if (res.status === 401 && token) location.reload();
+    if (res.status === 401 && token) return signedOut();
     if (
       !res.ok ||
       !res.headers.get("Content-Type")?.startsWith("text/event-stream")
@@ -2076,6 +2088,7 @@ function reviewing() {
   );
 }
 async function refresh(background = false) {
+  if (!token) return;
   if (
     background &&
     (page === "reports" ||
@@ -2150,9 +2163,9 @@ async function refresh(background = false) {
       );
     if (o.cutoff && ["overview", "events", "endpoints", "bots", "geography"].includes(page))
       problems.push(
-        "Storage limit reached. This view includes only events after " +
-          stamp(o.cutoff) +
-          ".",
+        page === "events"
+          ? `Storage limit reached. From before ${stamp(o.cutoff)}, only requests with CRS evidence remain.`
+          : `Storage limit reached. This view includes only events after ${stamp(o.cutoff)}.`,
       );
     if (["overview", "events", "endpoints", "bots", "geography"].includes(page) && o.gaps?.length)
       problems.push(gapNotice(o.gaps));
@@ -2356,6 +2369,7 @@ $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("loginError").textContent = "";
   event.submitter.disabled = true;
+  const former = session;
   try {
     if ($("loginMode").value === "account") {
       const pending = api("login", "POST", {
@@ -2371,7 +2385,10 @@ $("login").addEventListener("submit", async (event) => {
     }
     [session, sites] = await Promise.all([api("session"), api("sites")]);
     if (!sites.length) throw Error("No sites assigned. Contact your administrator.");
-    site = sites[0];
+    const same = former && former.name === session.name && former.role === session.role;
+    const kept = dirty && same && sites.find((s) => s.id === site.id);
+    site = kept || sites[0];
+    dirty = !!kept;
     applyRole();
     $("site").innerHTML = options(
       Object.fromEntries(sites.map((s) => [s.id, s.host])),
@@ -2379,11 +2396,15 @@ $("login").addEventListener("submit", async (event) => {
     );
     $("gate").hidden = true;
     $("app").hidden = false;
-    go("overview");
-    setInterval(() => refresh(true), 5000);
+    // The open form still holds the changes. Publishing checks the revision they started from.
+    if (!kept) go("overview");
+    clearInterval(polling);
+    polling = setInterval(() => refresh(true), 5000);
   } catch (err) {
     token = "";
     $("loginError").textContent = err.message;
+    // Another attempt must still know whose changes these are.
+    session = former;
   } finally {
     event.submitter.disabled = false;
   }

@@ -1,6 +1,7 @@
 """Unit tests for ./mirsox. No containers. They stop it at every step and start again."""
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import io
@@ -61,6 +62,7 @@ class Host:
         self.running = self.version = self.database = None
         for path in (".runtime/certs", "config"):
             (self.root / path).mkdir(parents=True)
+        (self.root / ".runtime").chmod(0o700)
         self.command = self.process()
 
     def process(self):
@@ -83,6 +85,7 @@ class Host:
         module.restart, module.bootstrap = restart, bootstrap
         module.ready = lambda: None
         module.checked = lambda applications=True: []
+        module.production_services = mock.Mock()
         module.inventory = lambda file=None: {"sites": []}
         module.provision = lambda: None
 
@@ -118,6 +121,7 @@ class Host:
         # The number of each file, so that a mixture shows.
         for path in (self.command.SITES, self.command.OWN, self.command.ENV):
             path.write_text(f"{name}\n")
+        self.command.ENV.chmod(0o600)
 
     def files(self):
         paths = (self.command.SITES, self.command.OWN, self.command.ENV)
@@ -298,6 +302,7 @@ class Configuration(unittest.TestCase):
         module.arguments = lambda: arguments
         with (
             mock.patch("signal.signal"),
+            mock.patch("os.umask"),
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaises(SystemExit) as end,
         ):
@@ -703,6 +708,264 @@ class Updates(unittest.TestCase):
         self.assertEqual(sorted(mixed, key=order), names)
 
 
+class ProductionSafety(unittest.TestCase):
+    def setUp(self):
+        self.root = Host(self).root
+        self.command = load(self.root)
+
+    def test_private_files_checked_before_opening_lock(self):
+        runtime = self.command.RUNTIME
+        runtime.chmod(0o755)
+        with self.assertRaisesRegex(self.command.Problem, "chmod 700"):
+            self.command.private_files(self.root)
+        runtime.chmod(0o700)
+        self.command.ENV.write_text("A=1")
+        self.command.ENV.chmod(0o644)
+        with self.assertRaisesRegex(self.command.Problem, "chmod 600"):
+            self.command.private_files(self.root)
+        self.command.ENV.chmod(0o600)
+        self.command.private_files(self.root)
+        (runtime / "lock").symlink_to(self.root / "absent")
+        with self.assertRaisesRegex(self.command.Problem, "symlink"):
+            self.command.private_files(self.root)
+
+    def test_demo_refuses_link_before_creating_credentials(self):
+        setup = self.root / "demo/init.sh"
+        setup.parent.mkdir()
+        shutil.copy(SOURCE.parent / "demo/init.sh", setup)
+        runtime = self.command.RUNTIME
+        (runtime / "certs/shop.key").symlink_to(self.root / "absent")
+        result = subprocess.run(
+            ["sh", setup], check=False, capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertFalse((runtime / "db_password").exists())
+
+    def test_a_loose_mode_never_stops_a_renewal(self):
+        (self.command.RUNTIME / "metrics").mkdir()
+        self.command.ENV.write_text("A=1")
+        self.command.ENV.chmod(0o644)
+        self.command.RUNTIME.chmod(0o755)
+        self.command.CONFIG.rename(self.root / "elsewhere")
+        self.command.CONFIG.symlink_to(self.root / "elsewhere")
+        with self.assertRaises(self.command.Problem):
+            self.command.private_files(self.root)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.command.private_files(self.root, urgent=True)
+        for advice in ("chmod 600", "chmod 700", "instead of a symlink"):
+            self.assertIn(advice, said.getvalue())
+        (self.command.RUNTIME / "certs/shop.key").symlink_to(self.command.ENV)
+        with (
+            contextlib.redirect_stderr(said),
+            self.assertRaisesRegex(self.command.Problem, "Remove the symlink"),
+        ):
+            self.command.private_files(self.root, urgent=True)
+
+    def test_only_urgent_commands_go_on_with_a_loose_mode(self):
+        self.command.ENV.write_text("A=1")
+        self.command.ENV.chmod(0o644)
+        for name, goes_on in (("certificate", True), ("rollback", True), ("up", False)):
+            done = mock.Mock()
+            chosen = SimpleNamespace(command=name, function=done)
+            said = io.StringIO()
+            with (
+                self.subTest(name=name),
+                mock.patch.object(self.command, "arguments", return_value=chosen),
+                mock.patch.object(self.command.signal, "signal"),
+                mock.patch("os.umask"),
+                contextlib.redirect_stderr(said),
+            ):
+                try:
+                    self.command.main()
+                except SystemExit as refused:
+                    said.write(str(refused))
+                self.assertEqual(done.called, goes_on)
+                self.assertIn("chmod 600", said.getvalue())
+
+    def model(self):
+        """The merged model and the one that MirsOx comes with."""
+        names = (*self.command.SERVICES, "db", "cache", "limits")
+        services = {name: {"networks": {"storage": None}} for name in names}
+        services["control"] |= {
+            "ports": [{"target": 8000, "host_ip": "127.0.0.1"}],
+            "environment": {"WAF_SHARED_TOKENS": "0"},
+        }
+        services["gateway"] = {
+            "networks": {"edge": None},
+            "ports": [{"target": 8443}],
+            "environment": {"MODSEC_RULE_ENGINE": "On"},
+            "volumes": [{"type": "bind", "source": "/srv/mirsox/gateway"}],
+        }
+        for name in ("agent", "control", "collector"):
+            services[name] |= {
+                "user": "10001:10001",
+                "read_only": True,
+                "cap_drop": ["ALL"],
+                "security_opt": ["no-new-privileges:true"],
+            }
+        shipped = {"services": copy.deepcopy(services)}
+        self.command.effective = lambda files=None: (
+            shipped if files else {"services": services}
+        )
+        self.command.provision = mock.Mock()
+        self.command.compose = mock.Mock()
+        return services, shipped["services"]
+
+    def test_unsafe_overrides_stop_before_provisioning(self):
+        services, _ = self.model()
+        self.command.production_services()
+
+        def mount(source):
+            return {"volumes": [{"type": "bind", "source": source}]}
+
+        for name, changes in (
+            ("control", {"ports": [{"target": 8000}]}),
+            ("control", {"ports": [{"target": 8000, "host_ip": "::"}]}),
+            ("control", {"environment": {"WAF_SHARED_TOKENS": "1"}}),
+            ("control", {"secrets": [{"source": "admin_token"}]}),
+            ("gateway", {"environment": {"MODSEC_RULE_ENGINE": "Off"}}),
+            ("agent", {"privileged": True}),
+            ("agent", {"user": "0:0"}),
+            ("control", {"cap_add": ["SYS_ADMIN"]}),
+            ("gateway", {"cap_add": ["NET_ADMIN"]}),
+            ("collector", {"read_only": False}),
+            ("collector", {"network_mode": "host"}),
+            ("db", {"ports": [{"target": 5432}]}),
+            ("cache", {"ports": [{"target": 6379}]}),
+            ("agent", {"cap_drop": []}),
+            ("collector", {"security_opt": []}),
+            ("control", {"security_opt": ["no-new-privileges:false"]}),
+            (
+                "agent",
+                {"security_opt": ["no-new-privileges:true", "seccomp:unconfined"]},
+            ),
+            ("gateway", {"pid": "host"}),
+            ("db", {"ipc": "host"}),
+            ("bootstrap", {"devices": [{"source": "/dev/sda"}]}),
+            ("control", mount("/var/run/docker.sock")),
+            ("gateway", mount("/run/")),
+            ("gateway", mount("/")),
+        ):
+            with (
+                self.subTest(name=name, changes=changes),
+                mock.patch.dict(services[name], changes),
+                self.assertRaisesRegex(self.command.Problem, name),
+            ):
+                self.command.ground()
+        self.command.provision.assert_not_called()
+        for changes in (mount("/srv/geoip"), {"security_opt": ["seccomp:own.json"]}):
+            with mock.patch.dict(services["gateway"], changes):
+                self.command.production_services()
+
+    def test_a_container_of_the_operator_cannot_publish_the_stores(self):
+        services, _ = self.model()
+        services["tunnel"] = {
+            "networks": {"storage": None, "edge": None},
+            "ports": [{"target": 5432}],
+        }
+        with self.assertRaisesRegex(self.command.Problem, "tunnel: publish its ports"):
+            self.command.production_services()
+        services["tunnel"]["ports"][0]["host_ip"] = "127.0.0.1"
+        self.command.production_services()
+        services["tunnel"] = {"networks": {"edge": None}, "ports": [{"target": 80}]}
+        self.command.production_services()
+
+    def test_files_that_ran_before_run_again_with_a_notice(self):
+        services, _ = self.model()
+        services["agent"]["cap_drop"] = []
+        for step in (
+            lambda: self.command.prepare(returning=True),
+            lambda: self.command.ground(returning=True),
+        ):
+            said = io.StringIO()
+            self.command.provision.reset_mock()
+            self.command.bootstrap = mock.Mock()
+            with contextlib.redirect_stderr(said):
+                step()
+            self.command.provision.assert_called_once_with()
+            self.assertEqual(said.getvalue().count("Notice: agent: keep"), 1)
+        with self.assertRaisesRegex(self.command.Problem, "agent: keep"):
+            self.command.prepare()
+
+    def test_going_back_does_not_wait_for_the_safety_of_the_files(self):
+        services, _ = self.model()
+        services["agent"]["cap_drop"] = []
+        self.command.remember(unproven=None)
+        self.command.put_back = lambda number: None
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(self.command.abandon("1"))
+
+
+class Visits(unittest.TestCase):
+    """What up concludes from a request through the gateway, without Docker"""
+
+    def setUp(self):
+        self.command = load(Host(self).root)
+        origin = {"service": "shop-app", "port": 8000, "tls": False}
+        self.site = {"site": "shop", "host": "shop.test", "origin": origin}
+        (self.command.CERTS / "shop.crt").write_bytes(b"")
+        self.command.gateway_port = lambda: ("127.0.0.1", 443)
+        self.command.served = lambda site, port: "same"
+        self.command.fingerprint = lambda cert: "same"
+        self.command.application_networks = lambda: ["bridge"]
+        self.command.image = lambda service: "gateway"
+
+    def verify(self, status, returncode, answer):
+        self.command.visit = lambda site, port: status
+        done = SimpleNamespace(returncode=returncode, stdout=answer, stderr="")
+        self.command.run = mock.Mock(return_value=done)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.command.verify([self.site])
+        return output.getvalue()
+
+    def test_an_application_that_is_down_is_not_a_bad_configuration(self):
+        refused = "curl: (7) Failed to connect\n000"
+        for status, returncode, answer in (
+            (502, 7, refused),
+            (504, 28, "curl: (28) Timed out\n000"),
+            (503, 0, "503"),
+        ):
+            with self.subTest(status=status):
+                said = self.verify(status, returncode, answer)
+                self.assertIn(f"Visitors get {status} until", said)
+                self.assertIn("The application at shop-app:8000", said)
+
+    def test_a_gateway_that_cannot_reach_a_good_application_fails(self):
+        for status in (502, 503, 504):
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(self.command.Problem, f"got {status}"),
+            ):
+                self.verify(status, 0, "200")
+        # A wrong name never depends on the application.
+        with self.assertRaisesRegex(self.command.Problem, "got 421"):
+            self.verify(421, 7, "000")
+        self.command.run.assert_not_called()
+        self.assertIn("answers 404", self.verify(404, 7, "000"))
+
+
+class Recovering(unittest.TestCase):
+    def test_the_reason_of_a_failed_backup_is_shown(self):
+        command = load(Host(self).root)
+        command.ready = lambda: None
+        trace = "Traceback (most recent call last):\n  File x\n    code\n"
+        for error, expected in (
+            (f"pg_dump: no space left\n{trace}Error: exit 1", 2),
+            (f"{trace}ValueError: Restore requires an empty database", 1),
+            ("", 1),
+        ):
+            done = SimpleNamespace(returncode=1, stderr=error)
+            command.run = mock.Mock(return_value=done)
+            with self.assertRaises(command.Problem) as raised:
+                command.recovery("backup", "x")
+            text = str(raised.exception)
+            self.assertEqual(len(text.splitlines()), expected, text)
+            self.assertNotIn("File x", text)
+
+
 class MovingIn(unittest.TestCase):
     """init --from, with the real command and without Docker"""
 
@@ -766,6 +1029,28 @@ class MovingIn(unittest.TestCase):
         self.assertIn("own secrets already", message)
         text = (self.host.root / ".runtime/db_password").read_text()
         self.assertEqual(text, "another")
+
+    def test_move_keeps_settings_private_even_for_complete_installations(self):
+        env = self.former.root / ".env"
+        env.write_text(f"COMPOSE_FILE={self.host.command.FILES}\n")
+        env.chmod(0o644)
+        self.assertIn(
+            "Next: ./mirsox check", self.init("--from", str(self.former.root))
+        )
+        self.assertEqual(self.host.command.ENV.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(env.stat().st_mode & 0o777, 0o644)
+
+    def test_move_refuses_links_in_certificates(self):
+        link = self.former.root / ".runtime/certs/other.key"
+        link.symlink_to(self.former.root / ".env")
+        self.assertIn("symlink", self.init("--from", str(self.former.root)))
+        self.assertFalse(self.host.command.ENV.exists())
+
+    def test_invalid_config_stops_before_copying_secrets(self):
+        link = self.former.root / "config/sites.toml"
+        link.symlink_to(self.former.root / "demo/sites.toml")
+        self.assertIn("symlink", self.init("--from", str(self.former.root)))
+        self.assertFalse((self.host.root / ".runtime/db_password").exists())
 
     def test_under_sudo_everything_belongs_to_the_owner(self):
         owned = set()

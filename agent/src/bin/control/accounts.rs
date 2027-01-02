@@ -1,7 +1,7 @@
 use super::*;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use sha2::{Digest, Sha256};
-use std::io::IsTerminal;
+use std::{collections::HashMap, io::IsTerminal};
 use totp_rs::{Algorithm, TOTP};
 
 const DENIED: Error = Error(
@@ -403,7 +403,64 @@ impl Identity {
     }
 }
 
-pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity, bool)> {
+/// Sessions that PostgreSQL confirmed, until each one expires. While it is down, these still
+/// open the page that explains the outage, and nothing else. An account that was removed
+/// shortly before can therefore read that page until its session would have ended.
+#[derive(Default)]
+pub struct Confirmed(std::sync::Mutex<HashMap<Vec<u8>, (Identity, u64)>>);
+
+impl Confirmed {
+    const LARGEST: usize = 1024;
+
+    fn add(&self, digest: &[u8], user: &Identity, expires: u64) {
+        let mut known = self.0.lock().unwrap();
+        if known.len() >= Self::LARGEST && !known.contains_key(digest) {
+            let t = now();
+            known.retain(|_, (_, end)| *end > t);
+            if known.len() >= Self::LARGEST {
+                return;
+            }
+        }
+        known.insert(digest.to_vec(), (user.clone(), expires));
+    }
+
+    fn remove(&self, digest: &[u8]) {
+        self.0.lock().unwrap().remove(digest);
+    }
+
+    fn get(&self, digest: &[u8], t: u64) -> Option<Identity> {
+        let known = self.0.lock().unwrap();
+        let (user, expires) = known.get(digest)?;
+        (*expires > t).then(|| user.clone())
+    }
+}
+
+async fn session_of(app: &App, digest: &[u8]) -> Api<Option<(Identity, u64)>> {
+    let db = app.sessions().await?;
+    let lookup = db
+        .prepare_cached(
+            "SELECT a.name,a.grants,extract(epoch FROM s.expires)::bigint
+         FROM console_sessions s JOIN console_accounts a USING(name)
+         WHERE s.digest=$1 AND s.expires>now()",
+        )
+        .await?;
+    let row = db.query_opt(&lookup, &[&digest]).await?;
+    Ok(row.map(|row| {
+        let user = Identity {
+            name: Some(row.get(0)),
+            grants: row.get(1),
+            digest: Some(digest.to_vec()),
+        };
+        (user, row.get::<_, i64>(2).unsigned_abs())
+    }))
+}
+
+pub async fn authorize(
+    app: &App,
+    supplied: &[u8],
+    path: &str,
+    signing_out: bool,
+) -> Api<(Identity, bool)> {
     let supplied = supplied.strip_prefix(b"Bearer ").ok_or(DENIED)?;
     if let Some(shared) = &app.0.shared {
         let admin = supplied.ct_eq(shared.admin.as_bytes());
@@ -424,18 +481,25 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         .filter(|t| t.len() == 69 && t.starts_with(b"acct-"))
         .ok_or(DENIED)?;
     let digest = Sha256::digest(token).to_vec();
-    let db = app.sessions().await?;
-    let lookup = db
-        .prepare_cached(
-            "SELECT a.name,a.grants FROM console_sessions s JOIN console_accounts a USING(name)
-         WHERE s.digest=$1 AND s.expires>now()",
-        )
-        .await?;
-    let row = db.query_opt(&lookup, &[&digest]).await?.ok_or(DENIED)?;
-    let user = Identity {
-        name: Some(row.get(0)),
-        grants: row.get(1),
-        digest: Some(digest),
+    let confirmed = &app.0.confirmed;
+    // A failed database lookup prevents the logout handler from running.
+    if signing_out {
+        confirmed.remove(&digest);
+    }
+    let user = match session_of(app, &digest).await {
+        Ok(Some((user, expires))) => {
+            if !signing_out {
+                confirmed.add(&digest, &user, expires);
+            }
+            user
+        }
+        Ok(None) => {
+            confirmed.remove(&digest);
+            return Err(DENIED);
+        }
+        // The health page reads no stored traffic and is needed most during an outage.
+        Err(error) if path == "/v1/resources" => confirmed.get(&digest, now()).ok_or(error)?,
+        Err(error) => return Err(error),
     };
     let operator = if let Some(rest) = path.strip_prefix("/v1/sites/") {
         let id = rest.split('/').next().ok_or(FORBIDDEN)?;
@@ -502,6 +566,7 @@ pub async fn logout(
     Extension(user): Extension<Identity>,
 ) -> Api<StatusCode> {
     if let Some(key) = user.digest {
+        app.0.confirmed.remove(&key);
         app.sessions()
             .await?
             .execute(
@@ -517,6 +582,33 @@ pub async fn logout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmed_sessions_end_on_time_and_stay_few() {
+        let known = Confirmed::default();
+        let user = Identity {
+            name: Some("ada".into()),
+            ..Default::default()
+        };
+        let t = now();
+        known.add(b"one", &user, t + 10);
+        assert_eq!(known.get(b"one", t + 9).unwrap().name.unwrap(), "ada");
+        assert!(known.get(b"one", t + 10).is_none());
+        assert!(known.get(b"two", t).is_none());
+        known.remove(b"one");
+        assert!(known.get(b"one", t).is_none());
+        for n in 0..Confirmed::LARGEST {
+            known.add(&n.to_be_bytes(), &user, t.saturating_sub(1));
+        }
+        // Expired sessions make room, and current ones are never pushed out.
+        known.add(b"new", &user, t + 100);
+        assert_eq!(known.0.lock().unwrap().len(), 1);
+        for n in 0..2 * Confirmed::LARGEST {
+            known.add(&n.to_be_bytes(), &user, t + 100);
+        }
+        assert_eq!(known.0.lock().unwrap().len(), Confirmed::LARGEST);
+        assert!(known.get(b"new", t).is_some());
+    }
+
     #[test]
     fn metrics_file_holds_at_most_two_long_tokens() {
         let (old, new) = ("a".repeat(32), "b".repeat(64));
