@@ -48,7 +48,9 @@ jobs:
           diff -u demo/fixtures/restricted.json "$RUNNER_TEMP/restricted.json"
           agent/target/debug/bootstrap inventory demo/fixtures/acceptance.toml > "$RUNNER_TEMP/acceptance.json"
           diff -u demo/fixtures/acceptance.json "$RUNNER_TEMP/acceptance.json"
-      - name: Ingress evidence unit tests
+      - name: Require encryption tooling for backup regression tests
+        run: gpg --version
+      - name: Ingress evidence and security regression tests
         run: |
           python3 -m unittest discover -s demo -p 'test_*.py'
           # Operators run these commands with the oldest Python that MirsOx supports.
