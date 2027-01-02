@@ -900,6 +900,7 @@ async fn main() -> Result<(), mirsox_agent::ServiceError> {
     });
     tokio::spawn(async move {
         while maintain(&ids, &mut updates).await.is_err() {
+            eprintln!("Collector heartbeat and traffic alerts delayed");
             time::sleep(Duration::from_secs(2)).await;
         }
     });

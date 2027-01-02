@@ -67,6 +67,8 @@ const RECENT: Duration = Duration::from_secs(60);
 // Gaps older than the traffic they describe are of no use.
 const MAX_GAPS: usize = 100;
 const JOIN: u64 = 60;
+// Attempts at a file that cannot be read or deleted, before the queue goes on without it.
+const ATTEMPTS: u32 = 5;
 
 struct Entry {
     path: PathBuf,
@@ -128,6 +130,7 @@ pub(super) struct Spool {
     dir: PathBuf,
     queue: VecDeque<Entry>,
     next: u64,
+    failures: u32,
     status: BufferStatus,
     rate: Rate,
     pub collection: Collection,
@@ -151,8 +154,10 @@ impl Spool {
             let name = file.file_name();
             let name = name.to_string_lossy();
             if name.starts_with(".writing-") {
-                fs::remove_file(file.path())?;
                 status.errors += 1;
+                if let Err(error) = fs::remove_file(file.path()) {
+                    eprintln!("Cannot delete an unfinished buffer file ({error})");
+                }
                 continue;
             }
             let Some((seq, count)) = name
@@ -165,11 +170,15 @@ impl Spool {
             let (Ok(seq), Ok(count)) = (seq.parse::<u64>(), count.parse::<u64>()) else {
                 continue;
             };
+            // Never reuse the number, whatever this entry is.
+            next = next.max(seq.saturating_add(1));
             let meta = file.metadata()?;
             if !meta.is_file() || !(1..=BATCH as u64).contains(&count) {
-                return Err(io::Error::other("Invalid buffer entry"));
+                // One stray entry must not keep the collector from starting.
+                status.errors += 1;
+                eprintln!("Ignoring an invalid entry in the event buffer");
+                continue;
             }
-            next = next.max(seq + 1);
             status.bytes += meta.len();
             status.pending += count;
             let created = meta.modified()?;
@@ -191,6 +200,7 @@ impl Spool {
             dir: dir.into(),
             queue: entries.into(),
             next,
+            failures: 0,
             status,
             rate: Rate::default(),
             collection,
@@ -334,12 +344,28 @@ impl Spool {
         self.take_out(refused, Cause::Refused)
     }
 
+    // Whether to try the first file again. A damaged disk must not hold up the batches
+    // behind it for good.
+    fn retry(&mut self) -> bool {
+        self.failures += 1;
+        self.failures < ATTEMPTS
+    }
+
     fn take_out(&mut self, refused: u64, cause: Cause) -> io::Result<()> {
         let entry = self.queue.front().unwrap();
         match fs::remove_file(&entry.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                if self.retry() {
+                    return Err(e);
+                }
+                // After a restart this batch is replayed once more. Its request IDs are known.
+                self.status.errors += 1;
+                eprintln!("Cannot delete a buffered batch ({e})");
+            }
             _ => {}
         }
+        self.failures = 0;
+        let entry = self.queue.front().unwrap();
         self.status.pending -= entry.count;
         self.status.bytes -= entry.size;
         self.status.replayed += entry.count - refused;
@@ -374,15 +400,17 @@ impl Spool {
     pub fn front(&mut self) -> io::Result<Option<Batch>> {
         while let Some(entry) = self.queue.front() {
             let mut data = Vec::new();
-            // A missing file must not hold up the batches behind it.
-            match fs::File::open(&entry.path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                other => {
-                    other?
-                        .take(MAX_BATCH_BYTES as u64 + 1)
-                        .read_to_end(&mut data)?;
+            let read = fs::File::open(&entry.path)
+                .and_then(|file| file.take(MAX_BATCH_BYTES as u64 + 1).read_to_end(&mut data));
+            // A missing file must not hold up the batches behind it, and neither must one
+            // that stays unreadable.
+            if let Err(e) = read {
+                if e.kind() != io::ErrorKind::NotFound && self.retry() {
+                    return Err(e);
                 }
+                data.clear();
             }
+            let entry = self.queue.front().unwrap();
             if let Some(mut batch) =
                 decode(&data, entry.path.extension().is_some_and(|ext| ext == "gz"))
                 && {
@@ -626,5 +654,50 @@ mod tests {
         assert_eq!(spool.status.dropped, 2);
         assert_eq!(spool.status.errors, 1);
         assert_eq!(spool.status.pending, 1);
+    }
+
+    #[test]
+    fn unreadable_files_are_given_up_after_a_few_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = Spool::open(dir.path()).unwrap();
+        spool.push(&event("lost"));
+        spool.push(&event("kept"));
+        // Reading a folder fails like a damaged sector, and so does deleting it as a file.
+        let broken = spool.queue[0].path.clone();
+        fs::remove_file(&broken).unwrap();
+        fs::create_dir(&broken).unwrap();
+        for _ in 1..ATTEMPTS {
+            assert!(spool.front().is_err());
+        }
+        // The last attempt to read is also the first one to delete.
+        let mut attempts = 0;
+        let batch = loop {
+            attempts += 1;
+            assert!(attempts <= ATTEMPTS);
+            if let Ok(batch) = spool.front() {
+                break batch.unwrap();
+            }
+        };
+        assert_eq!(batch.ids, ["kept"]);
+        assert_eq!(spool.status.dropped, 1);
+        let gap = spool.collection.gaps.last().unwrap();
+        assert_eq!((gap.cause, gap.events), (Cause::Unreadable, 1));
+        spool.remove(0).unwrap();
+        assert!(!spool.pending());
+    }
+
+    #[test]
+    fn a_stray_entry_does_not_stop_the_collector() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(format!("{:020}-1.batch", 7))).unwrap();
+        fs::write(dir.path().join(format!("{:020}-999999.batch.gz", 9)), "x").unwrap();
+        let mut spool = Spool::open(dir.path()).unwrap();
+        assert!(!spool.pending());
+        assert_eq!(spool.status.errors, 2);
+        spool.push(&event("new"));
+        assert_eq!(spool.front().unwrap().unwrap().ids, ["new"]);
+        let name = format!("{:020}-1.batch", 10);
+        let path = spool.queue[0].path.to_string_lossy().into_owned();
+        assert!(path.contains(&name), "{path}");
     }
 }

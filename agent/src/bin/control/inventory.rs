@@ -25,6 +25,7 @@ pub async fn list(
         "SELECT route,method,endpoint,status/100,count(*), (extract(epoch FROM max(at))*1000)::bigint
          FROM traffic WHERE site=$1 AND generation=$2
            AND at >= now()-$3::bigint * interval '1 second'
+           AND at>coalesce((SELECT discarded_through FROM traffic_cutoffs WHERE site=$1),'-infinity')
          GROUP BY route,method,endpoint,status/100",
         &[&id,&generation,&seconds]).await?;
     let mut observed = BTreeMap::new();

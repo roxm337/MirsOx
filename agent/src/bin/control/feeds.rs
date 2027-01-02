@@ -486,6 +486,21 @@ pub fn waiting(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// Labels of the lists in use that no longer match, because no download worked in time.
+pub fn expired(app: &App) -> Vec<String> {
+    past(&app.0.feeds.status.borrow(), now())
+}
+
+fn past(status: &Value, t: u64) -> Vec<String> {
+    let rows = status["sources"].as_object().into_iter().flatten();
+    rows.filter(|(_, row)| {
+        // A suspended list has no current version, so it does not count here.
+        row["enabled"] == true && row["expires"].as_u64().is_some_and(|end| end <= t)
+    })
+    .map(|(name, _)| label(name).to_owned())
+    .collect()
+}
+
 pub fn start(db: Pool, sites: Vec<String>) -> Result<Handle, Box<dyn std::error::Error>> {
     let enabled = std::env::var("WAF_FEEDS").as_deref() == Ok("1");
     let excluded = std::env::var("WAF_DISABLED_FEEDS").unwrap_or_default();
@@ -1142,6 +1157,9 @@ mod tests {
         assert_eq!(applied(), 10, "A held list applies");
         let status = refresher.catalog.report(true);
         assert_eq!(status["waiting"], json!(["cins"]));
+        let ends = status["sources"]["cins"]["expires"].as_u64().unwrap();
+        assert!(past(&status, ends - 1).is_empty());
+        assert_eq!(past(&status, ends), [label("cins")]);
         assert!(refresher.catalog.attempts["cins"].next > t);
         // The next start finds the same question.
         let raw = fs::read(review_path(&state, "cins")).unwrap();

@@ -11,6 +11,7 @@ pub async fn bots(
     let rows=app.db().await?.query("SELECT coalesce(bot_source,'unlisted'),count(*),
         count(*) FILTER (WHERE action IN ('blocked','limited')),count(DISTINCT client),to_json(max(at))
         FROM traffic WHERE site=$1 AND at>now()-$2::bigint*interval '1 second' AND at<=now()
+        AND at>coalesce((SELECT discarded_through FROM traffic_cutoffs WHERE site=$1),'-infinity')
         AND (bot_source IS NOT NULL OR reason='bots')
         GROUP BY 1 ORDER BY 2 DESC,1",&[&id,&f.seconds()?]).await?;
     let groups:Vec<_>=rows.iter().map(|r|{

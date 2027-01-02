@@ -248,15 +248,20 @@ redis.call('ZADD',KEYS[2],t+tonumber(ARGV[2]),ARGV[3])
 return 1
 "#;
 
+// Pages of blocks in one round. Under an attack they arrive faster than one page every two
+// seconds, and a block that waits for 30 seconds no longer counts.
+const PAGES: usize = 16;
+
 // Redis answers this to PTTL for a key that does not exist.
 const MISSING: i64 = -2;
 
+/// Handle one page. Returns whether more blocks may be waiting.
 async fn process_blocks(
     app: &App,
     sites: &[String],
     cursor: &mut Option<i64>,
     script: &redis::Script,
-) -> Api<()> {
+) -> Api<bool> {
     let db = app.enforcement().await?;
     let Some(after) = *cursor else {
         // Do not replay historical decisions on startup or a config change.
@@ -265,13 +270,15 @@ async fn process_blocks(
                 .await?
                 .get(0),
         );
-        return Ok(());
+        return Ok(false);
     };
+    let mut more = false;
     let stmt = db.prepare_cached(include_str!("strikes.sql")).await?;
     for row in db.query(&stmt, &[&after, &sites]).await? {
         let site: &str = row.get(1);
         let request: &str = row.get(2);
         let hits: i64 = row.get(4);
+        more = row.get(5);
         let Some(address) = row.get::<_, Option<&str>>(3) else {
             *cursor = Some(row.get(0));
             continue;
@@ -323,7 +330,7 @@ async fn process_blocks(
         )
         .await?;
     }
-    Ok(())
+    Ok(more)
 }
 
 pub async fn watch_blocks(app: App) {
@@ -342,11 +349,17 @@ pub async fn watch_blocks(app: App) {
             .collect();
         if sites.is_empty() {
             cursor = None;
-        } else if process_blocks(&app, &sites, &mut cursor, &script)
-            .await
-            .is_err()
-        {
-            eprintln!("CRS ban processing delayed");
+        } else {
+            for _ in 0..PAGES {
+                match process_blocks(&app, &sites, &mut cursor, &script).await {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(_) => {
+                        eprintln!("CRS ban processing delayed");
+                        break;
+                    }
+                }
+            }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

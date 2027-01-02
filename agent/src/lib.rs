@@ -180,6 +180,26 @@ pub fn subject_label(subject: IpAddr) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn a_range_for_every_visitor_is_noticed() {
+        let policy = |range: &str| {
+            serde_json::from_value::<Policy>(json!({"filters":{},"quotas":{},
+                "networks":{"proxy":["192.0.2.0/24",range]}}))
+            .unwrap()
+        };
+        for range in ["0.0.0.0/0", "::/0", "::ffff:0:0/96"] {
+            assert!(policy(range).covers_everyone(), "{range}");
+        }
+        for range in [
+            "10.0.0.0/8",
+            "2000::/3",
+            "192.0.2.0",
+            "::ffff:192.0.2.0/120",
+        ] {
+            assert!(!policy(range).covers_everyone(), "{range}");
+        }
+    }
+
+    #[test]
     fn one_subject_per_ipv4_address_and_ipv6_network() {
         let subject = |ip: &str| client_subject(ip.parse().unwrap());
         assert_eq!(subject("2001:db8:1:2::1"), subject("2001:db8:1:2:ffff::9"));
@@ -248,6 +268,16 @@ pub struct Policy {
     /// blocks it. Below that, a match is only observed. One keeps older policies as signed.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub confirmations: u8,
+}
+
+impl Policy {
+    /// Whether an extra IP range covers every IPv4 or every IPv6 address.
+    pub fn covers_everyone(&self) -> bool {
+        self.networks.values().flatten().any(|raw| {
+            raw.parse::<IpNet>()
+                .is_ok_and(|net| net.prefix_len() == 0 || net.to_string() == "::ffff:0.0.0.0/96")
+        })
+    }
 }
 
 pub fn one() -> u8 {

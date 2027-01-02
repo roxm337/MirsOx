@@ -1,10 +1,15 @@
 use super::*;
-use mirsox_agent::resources::{BufferStatus, Collection, CollectorStatus, Meter, Sample};
+use mirsox_agent::resources::{
+    BufferStatus, Cause, Collection, CollectorStatus, Gap, Meter, Sample,
+};
 use std::{fmt::Write, time::Instant};
 use tokio::{
     sync::watch,
     time::{sleep, timeout},
 };
+
+// Seconds after which a sample no longer describes the present.
+const FRESH: u64 = 10;
 
 pub struct Monitor {
     control: watch::Receiver<Sample>,
@@ -56,6 +61,8 @@ pub struct Snapshot {
     pub certificate_ends: Option<u64>,
     /// IP lists whose abnormal change waits for an operator.
     pub feeds_waiting: Vec<String>,
+    /// Downloaded IP lists that no longer apply.
+    pub feeds_expired: Vec<String>,
     pub pool_busy: usize,
     pub pool_max: usize,
     pub pool_waiting: usize,
@@ -71,7 +78,7 @@ impl Snapshot {
 }
 
 fn fresh(s: Option<Sample>, t: u64) -> Option<Sample> {
-    s.filter(|s| t.checked_sub(s.at).is_some_and(|age| age < 10))
+    s.filter(|s| t.checked_sub(s.at).is_some_and(|age| age < FRESH))
 }
 
 impl Monitor {
@@ -185,12 +192,30 @@ async fn collector_status() -> Option<CollectorStatus> {
 
 /// Periods without complete events for one site, without counts that cover other sites.
 pub async fn gaps(site: &str, seconds: i64) -> Value {
-    let since = now().saturating_sub(seconds as u64);
-    let gaps = collector_status()
-        .await
-        .and_then(|s| s.collection)
-        .map(|c| c.gaps)
-        .unwrap_or_default();
+    let now = now();
+    known_gaps(collector_status().await, site, now, seconds as u64)
+}
+
+// A missing answer is not a complete record. Without a recent status, nobody knows whether
+// the collector stored what happened since.
+fn known_gaps(status: Option<CollectorStatus>, site: &str, now: u64, seconds: u64) -> Value {
+    let since = now.saturating_sub(seconds);
+    let (until, mut gaps) = match status {
+        Some(CollectorStatus {
+            buffer,
+            collection: Some(collection),
+        }) => (buffer.at, collection.gaps),
+        _ => (since, Vec::new()),
+    };
+    if now.saturating_sub(until) >= FRESH {
+        gaps.push(Gap {
+            from: until.max(since),
+            to: now,
+            cause: Cause::Unverified,
+            events: 0,
+            sites: Vec::new(),
+        });
+    }
     gaps.iter()
         .filter(|g| g.to >= since && (g.sites.is_empty() || g.sites.iter().any(|s| s == site)))
         .map(|g| json!({"from":g.from,"to":g.to,"cause":g.cause}))
@@ -230,7 +255,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         .filter(|s| {
             measured
                 .checked_sub(s.buffer.at)
-                .is_some_and(|age| age < 10)
+                .is_some_and(|age| age < FRESH)
         })
         .map(|s| (Some(s.buffer), s.collection))
         .unwrap_or_default();
@@ -242,6 +267,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         measured,
         certificate_ends,
         feeds_waiting: feeds::waiting(app),
+        feeds_expired: feeds::expired(app),
         postgres_seconds,
         redis_seconds: store.map(|s| s.seconds),
         redis_bytes: store.and_then(|s| s.bytes),
@@ -476,6 +502,51 @@ mod tests {
         assert!(fresh(sample.clone(), 109).is_some());
         assert!(fresh(sample.clone(), 110).is_none());
         assert!(fresh(sample, 99).is_none());
+    }
+
+    #[test]
+    fn a_silent_collector_leaves_an_unverified_period() {
+        let gap = |from, to, sites: &[&str]| Gap {
+            from,
+            to,
+            cause: Cause::BufferFull,
+            events: 1,
+            sites: sites.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let status = |at, gaps| {
+            Some(CollectorStatus {
+                buffer: BufferStatus {
+                    at,
+                    ..Default::default()
+                },
+                collection: Some(Collection {
+                    gaps,
+                    ..Default::default()
+                }),
+            })
+        };
+        let unverified = |from| json!({"from":from,"to":1000,"cause":"unverified"});
+        let known = vec![
+            gap(950, 960, &["shop"]),
+            gap(10, 20, &[]),
+            gap(970, 980, &["blog"]),
+        ];
+        let full = json!({"from":950,"to":960,"cause":"buffer_full"});
+        assert_eq!(
+            known_gaps(status(995, known.clone()), "shop", 1000, 100),
+            json!([full])
+        );
+        // The collector stopped 30 seconds ago, or long before this window.
+        assert_eq!(
+            known_gaps(status(970, known), "shop", 1000, 100),
+            json!([full, unverified(970)])
+        );
+        for lost in [status(5, Vec::new()), None] {
+            assert_eq!(
+                known_gaps(lost, "shop", 1000, 100),
+                json!([unverified(900)])
+            );
+        }
     }
 
     #[test]

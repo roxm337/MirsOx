@@ -10,9 +10,10 @@ pub struct Approval {
     note: String,
 }
 
+// Only what shows an overload or a fault. Any visitor can send a malformed request or break
+// off a TLS handshake, and must not be able to end a canary with that.
 #[derive(PartialEq, Eq)]
 struct Health {
-    errors: u64,
     missing: u64,
     failures: u64,
 }
@@ -33,9 +34,8 @@ async fn health(app: &App) -> Option<Health> {
         return None;
     }
     Some(Health {
-        errors: c.gateway_errors,
         missing: c.coverage.missing + c.evidence_dropped,
-        failures: e.timeouts + e.redis_errors + e.queue_timeouts + e.full + e.invalid,
+        failures: e.timeouts + e.redis_errors + e.queue_timeouts + e.full,
     })
 }
 
