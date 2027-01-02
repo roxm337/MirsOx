@@ -455,7 +455,12 @@ async fn session_of(app: &App, digest: &[u8]) -> Api<Option<(Identity, u64)>> {
     }))
 }
 
-pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity, bool)> {
+pub async fn authorize(
+    app: &App,
+    supplied: &[u8],
+    path: &str,
+    signing_out: bool,
+) -> Api<(Identity, bool)> {
     let supplied = supplied.strip_prefix(b"Bearer ").ok_or(DENIED)?;
     if let Some(shared) = &app.0.shared {
         let admin = supplied.ct_eq(shared.admin.as_bytes());
@@ -477,9 +482,15 @@ pub async fn authorize(app: &App, supplied: &[u8], path: &str) -> Api<(Identity,
         .ok_or(DENIED)?;
     let digest = Sha256::digest(token).to_vec();
     let confirmed = &app.0.confirmed;
+    // A failed database lookup prevents the logout handler from running.
+    if signing_out {
+        confirmed.remove(&digest);
+    }
     let user = match session_of(app, &digest).await {
         Ok(Some((user, expires))) => {
-            confirmed.add(&digest, &user, expires);
+            if !signing_out {
+                confirmed.add(&digest, &user, expires);
+            }
             user
         }
         Ok(None) => {

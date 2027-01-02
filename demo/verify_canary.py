@@ -73,6 +73,7 @@ def outage(stack, token):
     compose("stop", "-t", "2", "limits")
     # Longer than the lease.
     time.sleep(12)
+    restarted = int(time.time())
     compose("start", "limits")
     eventually(lambda: visit(stack, "/") == 200)
     eventually(lambda: report(stack).get("paused"))
@@ -80,6 +81,18 @@ def outage(stack, token):
     stack.api("/trial/promote", "POST", {"token": token, **NOTE}, 409)
     stack.api("/trial", "POST", {"action": "stop", "token": token})
     assert stack.api("/trial") is None
+
+    # A successful request can precede the next published readiness probe.
+    def recovered():
+        snapshot = stack.root("/v1/resources")
+        collection = snapshot.get("collection") or {}
+        return (
+            snapshot.get("limits") is not None
+            and collection.get("ready")
+            and (collection.get("probe") or 0) > restarted
+        )
+
+    eventually(recovered, 40)
     print("An outage pauses a canary for good", flush=True)
 
 

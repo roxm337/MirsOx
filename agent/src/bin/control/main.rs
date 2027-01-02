@@ -208,14 +208,13 @@ async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Response 
             .headers()
             .get(header::AUTHORIZATION)
             .map_or(&[][..], |v| v.as_bytes());
-        let (identity, operator) = match accounts::authorize(&app, supplied, path).await {
-            Ok(info) => info,
-            Err(e) => return e.into_response(),
-        };
-        if !operator
-            && req.method() != axum::http::Method::GET
-            && !(path == "/v1/session" && req.method() == axum::http::Method::DELETE)
-        {
+        let signing_out = path == "/v1/session" && req.method() == axum::http::Method::DELETE;
+        let (identity, operator) =
+            match accounts::authorize(&app, supplied, path, signing_out).await {
+                Ok(info) => info,
+                Err(e) => return e.into_response(),
+            };
+        if !operator && req.method() != axum::http::Method::GET && !signing_out {
             return FORBIDDEN.into_response();
         }
         actor = identity.name.clone();
