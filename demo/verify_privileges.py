@@ -123,6 +123,29 @@ def run():
             sql(f"SELECT has_table_privilege('waf_{role}','{table}','{privilege}')")
             == "f"
         )
+    # The collector must prune old rows without being able to erase recent ones.
+    for table, columns, values in [
+        ("audit", "site,operation,subject,detail", "'shop','test','',''"),
+        ("access_log", "operation", "'test'"),
+    ]:
+        sql(f"""
+            BEGIN;
+            INSERT INTO {table} ({columns},at) VALUES
+                ({values}, now()), ({values}, now()-interval '91 days');
+            SET LOCAL ROLE waf_collector;
+            DO $$
+            BEGIN
+                BEGIN
+                    DELETE FROM {table} WHERE at=now();
+                    RAISE EXCEPTION 'Recent records were not protected';
+                EXCEPTION WHEN insufficient_privilege THEN
+                    IF SQLERRM <> 'Log retention period has not expired' THEN RAISE; END IF;
+                END;
+                DELETE FROM {table} WHERE at=now()-interval '91 days';
+                IF NOT FOUND THEN RAISE EXCEPTION 'Expired record was not pruned'; END IF;
+            END $$;
+            ROLLBACK;
+        """)
     assert "NOAUTH" in compose(
         "exec", "-T", "cache", "redis-cli", "GET", "waf:v1:shop:applied"
     )

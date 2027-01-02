@@ -155,6 +155,15 @@ def run():
     print(
         "Site isolation, logout, expiry, removal and attempt limits passed", flush=True
     )
+    # Allow the hour to roll over while the snapshot cache refreshes.
+    hour = int(time.time()) // 3600
+    login(limited, 401)
+    eventually(
+        lambda: (
+            request("resources", everywhere)["failed_sign_ins_this_hour"]
+            or int(time.time()) // 3600 != hour
+        )
+    )
 
     # Without a database, a known session still opens the page that explains the outage.
     request("resources", everywhere)

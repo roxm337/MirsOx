@@ -50,6 +50,7 @@ pub struct Snapshot {
     pub buffer: Option<BufferStatus>,
     pub collection: Option<Collection>,
     pub control: Option<Sample>,
+    pub failed_sign_ins_this_hour: Option<i64>,
     pub postgres_seconds: Option<f64>,
     // The ban store under its original names. New readers should use `cache`.
     pub redis_seconds: Option<f64>,
@@ -147,19 +148,21 @@ impl Monitor {
     }
 }
 
-async fn postgres(app: &App) -> Api<(f64, Option<Sample>)> {
+async fn postgres(app: &App) -> Api<(f64, Option<Sample>, i64)> {
     let start = Instant::now();
     let db = app.db().await?;
     let row = db
-        .query_opt(
-            "SELECT resources FROM receiver WHERE id=1 AND beat>now()-interval '10 seconds'",
+        .query_one(
+            "SELECT (SELECT resources FROM receiver WHERE id=1 AND beat>now()-interval '10 seconds'),
+             (SELECT coalesce(sum(attempts),0)::bigint FROM access_log
+              WHERE hour=date_trunc('hour',now()) AND operation='Sign-in failed')",
             &[],
         )
         .await?;
     let sample = row
-        .and_then(|row| row.get::<_, Option<Value>>(0))
+        .get::<_, Option<Value>>(0)
         .and_then(|v| serde_json::from_value(v).ok());
-    Ok((start.elapsed().as_secs_f64(), sample))
+    Ok((start.elapsed().as_secs_f64(), sample, row.get(1)))
 }
 
 /// The end of the certificate of each site, as the gateway reported it.
@@ -238,10 +241,10 @@ pub async fn snapshot(app: &App) -> Snapshot {
         timeout(deadline, ban_store(app)),
         timeout(deadline, monitor.quota_store())
     );
-    let (postgres_seconds, collector) = pg
+    let (postgres_seconds, collector, failed_sign_ins_this_hour) = pg
         .ok()
         .and_then(Result::ok)
-        .map(|(s, c)| (Some(s), c))
+        .map(|(s, c, failures)| (Some(s), c, Some(failures)))
         .unwrap_or_default();
     let (cache_stats, agent, certificate_ends) = cache
         .ok()
@@ -269,6 +272,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
         feeds_waiting: feeds::waiting(app),
         feeds_expired: feeds::expired(app),
         postgres_seconds,
+        failed_sign_ins_this_hour,
         redis_seconds: store.map(|s| s.seconds),
         redis_bytes: store.and_then(|s| s.bytes),
         redis_limit: store.and_then(|s| s.limit),
@@ -316,6 +320,9 @@ fn timing(out: &mut String, stage: &str, t: &mirsox_agent::resources::Timing) {
 
 fn render(s: &Snapshot) -> String {
     let mut out = String::new();
+    if let Some(count) = s.failed_sign_ins_this_hour {
+        let _ = writeln!(out, "waf_failed_sign_ins_this_hour {count}");
+    }
     if let Some(b) = &s.buffer {
         for (name, value) in [
             ("pending", b.pending),

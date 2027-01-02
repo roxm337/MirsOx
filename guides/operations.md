@@ -210,6 +210,8 @@ Docker must recreate the network, so run `docker compose down` and start the sta
 
 ## Security monitoring and resource limits
 
+Prometheus exposes `waf_failed_sign_ins_this_hour` as a gauge across all accounts. It resets at the start of each database clock hour and is absent if the database sample is unavailable. Alert on an unusual number for your installation and monitor PostgreSQL availability separately. The console access log provides individual details. The collector can delete audit and access records only after 90 days. Database administrators retain control of the logs, so keep separate copies when independent retention is required.
+
 Each production service has a limit of 512 processes and threads combined. Core dumps are disabled. PostgreSQL closes control and collector connections left idle inside a transaction for 60 seconds. Use `docker stats` to monitor process counts and check capacity before increasing worker counts.
 
 ## Backup and disaster recovery
