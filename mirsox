@@ -1645,15 +1645,27 @@ def install(names, cert, key, live):
 
 def recovery(action, target, key=None):
     ready()
-    result = run(
-        *(sys.executable, "demo/recovery.py", action, str(target)),
-        *(("--key-file", str(Path(key).absolute())) if key else ()),
+    with subprocess.Popen(
+        (
+            *(sys.executable, "demo/recovery.py", action, str(target)),
+            *(("--key-file", str(Path(key).absolute())) if key else ()),
+        ),
+        cwd=ROOT,
         env={**os.environ, "WAF_SITES_FILE": "config/sites.toml"},
-        check=False,
-    )
-    if result.returncode:
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as script:
+        try:
+            errors = script.communicate()[1]
+        except KeyboardInterrupt:
+            # Killing it, as subprocess.run does, would leave its unencrypted copy behind.
+            script.terminate()
+            script.wait()
+            raise
+    if script.returncode:
         # What Docker or PostgreSQL said stands above the traceback of the script.
-        said, _, trace = result.stderr.partition("Traceback (most recent call last):")
+        said, _, trace = errors.partition("Traceback (most recent call last):")
         lines = [*said.strip().splitlines()[-10:], *trace.strip().splitlines()[-1:]]
         raise Problem("\n".join(lines) or "Recovery failed")
 

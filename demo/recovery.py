@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import signal
 import stat
 import subprocess
 import tempfile
@@ -44,6 +46,18 @@ def backup_key(key):
             "Use a single random backup key of 32 to 1024 printable characters"
         )
     return value
+
+
+def require_gpg():
+    """Fail before the database dump instead of after it."""
+    need = "Install GnuPG 2.2.7 or newer for encrypted backups"
+    try:
+        said = subprocess.run(["gpg", "--version"], capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError(need) from None
+    version = re.match(rb"gpg \(.*\) (\d+)\.(\d+)\.(\d+)", said.stdout)
+    if not version or tuple(map(int, version.groups())) < (2, 2, 7):
+        raise ValueError(need)
 
 
 def transfer(source, target, value, decrypt=False):
@@ -114,6 +128,7 @@ class Recovery:
 
     def encrypted(self, action, dest, key):
         value = backup_key(key)
+        require_gpg()
         if action == "backup":
             # The encrypted manifest is written last.
             dest.mkdir(mode=0o700)
@@ -174,6 +189,8 @@ class Recovery:
         (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     def verify(self, dest):
+        if (dest / "manifest.json.gpg").is_file():
+            raise ValueError("This backup is encrypted. Add --key-file with its key")
         for name in FILES:
             path = dest / name
             if path.is_symlink() or not path.is_file():
@@ -231,7 +248,22 @@ class Recovery:
         )
 
 
+def stop(number, frame):
+    """End like Ctrl-C, so that the unencrypted copy is removed. Only the first signal
+    counts, because another one would interrupt the removal."""
+    for other in SIGNALS:
+        signal.signal(other, signal.SIG_IGN)
+    raise KeyboardInterrupt(number)
+
+
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
 if __name__ == "__main__":
+    for number in SIGNALS:
+        # nohup and background jobs ignore some of them on purpose.
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("backup", "restore", "verify"))
     parser.add_argument("directory", type=Path)

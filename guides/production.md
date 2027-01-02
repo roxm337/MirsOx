@@ -180,7 +180,7 @@ The server still needs the registries of the images that `release.json` lists, a
 
 ## Back up and restore
 
-For encrypted backups, install GnuPG 2.2 or newer. Generate a random key once in a private directory outside the installation and back it up separately. Losing it makes every backup encrypted with it unreadable.
+For encrypted backups, install GnuPG 2.2.7 or newer. Generate a random key once in a private directory outside the installation and back it up separately. Losing it makes every backup encrypted with it unreadable.
 
 ```sh
 mkdir -m 700 "$HOME/mirsox-keys"
@@ -188,7 +188,7 @@ key="$HOME/mirsox-keys/backup.key"
 (umask 077 && set -C && openssl rand -hex 32 > "$key")
 ```
 
-Keep this key at mode 0600. Choose a new destination for every backup. Allow space for a temporary plaintext copy under `.runtime` during backup, verification and restore. Use an encrypted host filesystem and check for leftover temporary directories after a forced shutdown.
+Keep this key at mode 0600. Choose a new destination for every backup. Allow space for a temporary plaintext copy under `.runtime` during backup, verification and restore. The copy is removed when the command ends, also after Ctrl-C or a lost SSH connection. A power failure or `kill -9` can leave it in a `.runtime/tmp*` directory, so use an encrypted host filesystem and delete such a directory once no backup or restore is running.
 
 ```sh
 ./mirsox backup /srv/backups/mirsox-2027-01-01 --key-file "$key"
@@ -197,7 +197,9 @@ Keep this key at mode 0600. Choose a new destination for every backup. Allow spa
 
 Without `--key-file`, backups remain plaintext for compatibility. Use the same option for all three commands. Verification checks file integrity and matches the site configuration and deployment keys without starting Docker. Test a full restore periodically on a separate host to check database recovery.
 
-Copy the backup off the server. Protect separate copies of `.env`, `config/` and the installation keys in `.runtime`, which the backup command leaves out. Restore them into the same MirsOx version with an empty database. Only restore backups from a trusted source.
+Copy the backup off the server. Protect separate copies of `.env`, `config/` and the installation keys in `.runtime`, which the backup command leaves out. A backup is useless without them. Only restore backups from a trusted source.
+
+To restore, put those files back in a copy of the same MirsOx version and run the following. The database must be empty. On the same server, `docker compose down --volumes` empties it. **That deletes all present data for good,** so run `verify-backup` first and keep a second copy of the backup elsewhere.
 
 ```sh
 ./mirsox restore /srv/backups/mirsox-2027-01-01 --key-file "$key"
