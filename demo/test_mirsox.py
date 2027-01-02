@@ -61,6 +61,7 @@ class Host:
         self.running = self.version = self.database = None
         for path in (".runtime/certs", "config"):
             (self.root / path).mkdir(parents=True)
+        (self.root / ".runtime").chmod(0o700)
         self.command = self.process()
 
     def process(self):
@@ -83,6 +84,7 @@ class Host:
         module.restart, module.bootstrap = restart, bootstrap
         module.ready = lambda: None
         module.checked = lambda applications=True: []
+        module.production_services = mock.Mock()
         module.inventory = lambda file=None: {"sites": []}
         module.provision = lambda: None
 
@@ -118,6 +120,7 @@ class Host:
         # The number of each file, so that a mixture shows.
         for path in (self.command.SITES, self.command.OWN, self.command.ENV):
             path.write_text(f"{name}\n")
+        self.command.ENV.chmod(0o600)
 
     def files(self):
         paths = (self.command.SITES, self.command.OWN, self.command.ENV)
@@ -298,6 +301,7 @@ class Configuration(unittest.TestCase):
         module.arguments = lambda: arguments
         with (
             mock.patch("signal.signal"),
+            mock.patch("os.umask"),
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaises(SystemExit) as end,
         ):
@@ -703,6 +707,80 @@ class Updates(unittest.TestCase):
         self.assertEqual(sorted(mixed, key=order), names)
 
 
+class ProductionSafety(unittest.TestCase):
+    def setUp(self):
+        self.root = Host(self).root
+        self.command = load(self.root)
+
+    def test_private_files_checked_before_opening_lock(self):
+        runtime = self.command.RUNTIME
+        runtime.chmod(0o755)
+        with self.assertRaisesRegex(self.command.Problem, "chmod 700"):
+            self.command.private_files(self.root)
+        runtime.chmod(0o700)
+        self.command.ENV.write_text("A=1")
+        self.command.ENV.chmod(0o644)
+        with self.assertRaisesRegex(self.command.Problem, "chmod 600"):
+            self.command.private_files(self.root)
+        self.command.ENV.chmod(0o600)
+        self.command.private_files(self.root)
+        (runtime / "lock").symlink_to(self.root / "absent")
+        with self.assertRaisesRegex(self.command.Problem, "symlink"):
+            self.command.private_files(self.root)
+
+    def test_demo_refuses_link_before_creating_credentials(self):
+        setup = self.root / "demo/init.sh"
+        setup.parent.mkdir()
+        shutil.copy(SOURCE.parent / "demo/init.sh", setup)
+        runtime = self.command.RUNTIME
+        (runtime / "certs/shop.key").symlink_to(self.root / "absent")
+        result = subprocess.run(
+            ["sh", setup], check=False, capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertFalse((runtime / "db_password").exists())
+
+    def test_unsafe_overrides_stop_before_provisioning(self):
+        services = {
+            name: {} for name in (*self.command.SERVICES, "db", "cache", "limits")
+        }
+        services["control"] = {
+            "ports": [{"target": 8000, "host_ip": "127.0.0.1"}],
+            "environment": {"WAF_SHARED_TOKENS": "0"},
+        }
+        services["gateway"] = {
+            "ports": [{"target": 8443}],
+            "environment": {"MODSEC_RULE_ENGINE": "On"},
+        }
+        for name in ("agent", "control", "collector"):
+            services[name].update(user="10001:10001", read_only=True)
+        self.command.effective = lambda: {"services": services}
+        self.command.production_services()
+        self.command.provision = mock.Mock()
+        for name, changes in (
+            ("control", {"ports": [{"target": 8000}]}),
+            ("control", {"ports": [{"target": 8000, "host_ip": "::"}]}),
+            ("control", {"environment": {"WAF_SHARED_TOKENS": "1"}}),
+            ("control", {"secrets": [{"source": "admin_token"}]}),
+            ("gateway", {"environment": {"MODSEC_RULE_ENGINE": "Off"}}),
+            ("agent", {"privileged": True}),
+            ("agent", {"user": "0:0"}),
+            ("control", {"cap_add": ["SYS_ADMIN"]}),
+            ("collector", {"read_only": False}),
+            ("collector", {"network_mode": "host"}),
+            ("db", {"ports": [{"target": 5432}]}),
+            ("cache", {"ports": [{"target": 6379}]}),
+        ):
+            with (
+                self.subTest(name=name, changes=changes),
+                mock.patch.dict(services[name], changes),
+                self.assertRaisesRegex(self.command.Problem, name),
+            ):
+                self.command.ground()
+        self.command.provision.assert_not_called()
+
+
 class MovingIn(unittest.TestCase):
     """init --from, with the real command and without Docker"""
 
@@ -766,6 +844,28 @@ class MovingIn(unittest.TestCase):
         self.assertIn("own secrets already", message)
         text = (self.host.root / ".runtime/db_password").read_text()
         self.assertEqual(text, "another")
+
+    def test_move_keeps_settings_private_even_for_complete_installations(self):
+        env = self.former.root / ".env"
+        env.write_text(f"COMPOSE_FILE={self.host.command.FILES}\n")
+        env.chmod(0o644)
+        self.assertIn(
+            "Next: ./mirsox check", self.init("--from", str(self.former.root))
+        )
+        self.assertEqual(self.host.command.ENV.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(env.stat().st_mode & 0o777, 0o644)
+
+    def test_move_refuses_links_in_certificates(self):
+        link = self.former.root / ".runtime/certs/other.key"
+        link.symlink_to(self.former.root / ".env")
+        self.assertIn("symlink", self.init("--from", str(self.former.root)))
+        self.assertFalse(self.host.command.ENV.exists())
+
+    def test_invalid_config_stops_before_copying_secrets(self):
+        link = self.former.root / "config/sites.toml"
+        link.symlink_to(self.former.root / "demo/sites.toml")
+        self.assertIn("symlink", self.init("--from", str(self.former.root)))
+        self.assertFalse((self.host.root / ".runtime/db_password").exists())
 
     def test_under_sudo_everything_belongs_to_the_owner(self):
         owned = set()

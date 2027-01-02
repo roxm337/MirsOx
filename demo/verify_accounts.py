@@ -56,6 +56,9 @@ def run():
         conn.request(method, "/v1/" + path, json.dumps(body) if body else None, headers)
         response = conn.getresponse()
         assert response.status == expected, (method, path, response.status, expected)
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("Referrer-Policy") == "no-referrer"
+        assert response.getheader("X-Frame-Options") == "DENY"
         if path.endswith("/live") and expected == 200:
             return conn, response
         data = response.read()

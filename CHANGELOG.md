@@ -4,6 +4,11 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Security
+
+- Production setup checks private file permissions and rejects unsafe service overrides before startup. The agent, collector and control service drop all Linux capabilities.
+- Console responses include browser protections on authentication failures too. The management API rejects duplicate authorization headers and browser requests marked as coming from another origin.
+
 ### Added
 
 - [API inventory](guides/sites.md#api-inventory) shows traffic by endpoint template, method, media type and response class. Unknown paths are grouped by depth.

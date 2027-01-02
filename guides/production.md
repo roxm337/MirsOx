@@ -50,6 +50,8 @@ Continue only if the check prints `Verified OK`. It proves that GitHub built thi
 
 This writes your settings to `config/` and `.env` and creates the secrets in `.runtime/`. An update of MirsOx never touches `config/`. Keep `.runtime` private and back it up.
 
+Use a directory that only trusted administrators can modify. Keep `.runtime` at mode `0700` and `.env` at `0600`. Some files inside `.runtime` must remain readable by individual containers. Avoid recursive permission changes. Use real directories and files for `.runtime`, its immediate entries, `.env` and `config`. Before migrating with `init --from`, replace symbolic links inside the runtime and configuration trees with the intended files.
+
 **2. Install a certificate.** With [certbot](https://certbot.org), get the first one while port 80 is still free. The command needs the public name to lead to this server.
 
 ```sh
@@ -106,6 +108,10 @@ sudo certbot reconfigure --cert-name shop.example.com \
 ## Change something
 
 Edit `config/sites.toml` to add sites, routes or limits. [Configure sites](sites.md) explains each setting. Put your own Compose settings in `config/compose.yaml`. Then run the same two commands.
+
+The production CLI checks the merged Compose settings. Only the gateway can publish its HTTP and HTTPS listeners publicly. Keep the console on `127.0.0.1` or `::1` and use [private access](accounts.md#reach-the-console-from-another-computer) for remote administration. Leave the database and both Redis services unpublished. Keep named accounts and the ModSecurity rule engine enabled.
+
+The agent, collector and control service run with numeric non-root users, read-only root filesystems, no Linux capabilities and privilege escalation disabled. Bootstrap runs as root to prepare volume ownership. Keep local overrides under administrator control. Running Compose directly bypasses the CLI checks.
 
 ```sh
 ./mirsox check

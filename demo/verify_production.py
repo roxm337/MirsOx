@@ -193,6 +193,9 @@ def empty(server):
     config = server.compose("config")
     for sample in ("catalog", "forum", "admin_token", "demo/sites.toml"):
         assert sample not in config, sample
+    override = server.root / "config/compose.yaml"
+    override.write_text('services:\n  control:\n    ports: ["0.0.0.0:18091:8000"]\n')
+    assert "loopback console" in server.mirsox("check", expect=1)
     server.forget()
     print("A clean copy enables no sample application and no shared token", flush=True)
 
@@ -310,6 +313,16 @@ def first_site(server):
     services = set(server.compose("ps", "--services").split())
     core = {"db", "cache", "limits", "agent", "control", "collector", "gateway"}
     assert services == core, services
+    for name in ("agent", "collector", "control"):
+        container = server.compose("ps", "-q", name)
+        inspected = json.loads(docker("inspect", container))[0]
+        options = inspected["HostConfig"]
+        assert inspected["Config"]["User"].split(":")[0] in ("101", "10001")
+        assert options["ReadonlyRootfs"] and not options["Privileged"], name
+        assert "ALL" in options["CapDrop"], name
+        assert any(
+            option.startswith("no-new-privileges") for option in options["SecurityOpt"]
+        ), name
     assert server.api("login") == {"shared": False}
     print("The first site runs after init, certificate, check and up", flush=True)
 

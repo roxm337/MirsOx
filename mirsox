@@ -154,6 +154,76 @@ def effective():
     return json.loads(text)
 
 
+def production_services():
+    """Check the merged model, including local overrides and shell settings."""
+    services = effective()["services"]
+    required = {*SERVICES, "db", "cache", "limits"}
+    for name in sorted(required):
+        if name not in services:
+            raise Problem(f"Missing production service: {name}")
+        service = services[name]
+        if service.get("privileged") or service.get("network_mode") == "host":
+            raise Problem(f"{name}: remove privileged mode and host networking")
+        if name in ("agent", "collector", "control"):
+            # Earlier releases set the agent user in the image only.
+            user = service.get("user", "101:101" if name == "agent" else "")
+            uid = user.partition(":")[0]
+            if not uid.isdecimal() or int(uid) == 0:
+                raise Problem(f"{name}: use a non-root numeric user")
+            if not service.get("read_only") or service.get("cap_add"):
+                raise Problem(
+                    f"{name}: keep the root filesystem read-only and do not add capabilities"
+                )
+        for port in service.get("ports", []):
+            if name == "gateway" and port["target"] in (8080, 8443):
+                continue
+            if (
+                name == "control"
+                and port["target"] == 8000
+                and port.get("host_ip") in ("127.0.0.1", "::1")
+            ):
+                continue
+            raise Problem(
+                f"{name}: only gateway ports and a loopback console can be published"
+            )
+    control = services["control"]
+    tokens = {"admin_token", "viewer_token"}
+    if control.get("environment", {}).get("WAF_SHARED_TOKENS") != "0" or any(
+        item["source"] in tokens for item in control.get("secrets", [])
+    ):
+        raise Problem(
+            "control: production requires named accounts without shared tokens"
+        )
+    if services["gateway"].get("environment", {}).get("MODSEC_RULE_ENGINE") != "On":
+        raise Problem("gateway: production requires MODSEC_RULE_ENGINE=On")
+
+
+def private_files(root, initializing=False):
+    """Check the boundary that protects individually mounted container secrets."""
+    runtime = root / ".runtime"
+    for path in (runtime, root / ".env", root / "config"):
+        if path.is_symlink():
+            raise Problem(f"Use a real file or directory instead of a symlink: {path}")
+    if runtime.exists():
+        if not runtime.is_dir() or runtime.stat().st_mode & 0o077:
+            raise Problem(
+                f"Keep the runtime directory private. Run chmod 700 {runtime}"
+            )
+        for directory in (runtime, runtime / "metrics", runtime / "certs"):
+            if directory.exists():
+                for path in directory.iterdir():
+                    if path.is_symlink():
+                        raise Problem(
+                            f"Remove the symlink from the private directory: {path}"
+                        )
+    env = root / ".env"
+    # init rewrites a demo .env atomically with mode 0600.
+    if env.exists() and (
+        not env.is_file() or (not initializing and env.stat().st_mode & 0o077)
+    ):
+        raise Problem(f"Keep settings private. Run chmod 600 {env}")
+
+
 def image(service):
     return effective()["services"][service]["image"]
 
@@ -500,6 +570,7 @@ def copy(source, target):
 def move_in(source):
     """Bring an installation from another folder, with its secrets and settings. This can
     run again until the setup is complete, for example after a mistake in an option."""
+    private_files(source, initializing=True)
     here, there = RUNTIME / "db_password", source / ".runtime/db_password"
     if not there.exists():
         raise Problem(f"There is no installation in {source}")
@@ -510,6 +581,18 @@ def move_in(source):
         raise Problem(
             "This folder has its own secrets already. Use a fresh copy with --from"
         )
+    # Check both trees before copying even the first credential.
+    for base in (source, ROOT):
+        for name in (".runtime", "config"):
+            for path in (base / name).rglob("*"):
+                if path.is_symlink():
+                    raise Problem(f"Cannot migrate a symlink: {path}")
+        for name in ("compose.override.yaml", "geoip"):
+            if (base / name).is_symlink():
+                raise Problem(f"Cannot migrate a symlink: {base / name}")
+    for path in (source / "geoip").glob("*.mmdb"):
+        if path.is_symlink():
+            raise Problem(f"Cannot migrate a symlink: {path}")
     for name in (".runtime", "config"):
         if (source / name).exists():
             shutil.copytree(
@@ -523,9 +606,10 @@ def move_in(source):
     shutil.rmtree(HISTORY, ignore_errors=True)
     STATE.unlink(missing_ok=True)
     # .env comes last, because it can mark a complete setup.
-    for name in ("compose.override.yaml", ".env"):
-        if (source / name).exists():
-            copy(source / name, ROOT / name)
+    if (source / "compose.override.yaml").exists():
+        copy(source / "compose.override.yaml", ROOT / "compose.override.yaml")
+    if (source / ".env").exists():
+        replace(ENV, (source / ".env").read_bytes(), 0o600)
     print(f"Copied secrets and settings from {source}. The other folder stays as it is")
 
 
@@ -777,9 +861,8 @@ def check_host(report):
         listen(setting("WAF_LISTEN_HTTP", "80")),
         listen(setting("WAF_LISTEN_HTTPS", "443")),
     ]
+    production_services()
     images()
-    if RUNTIME.stat().st_mode & 0o077:
-        report.fail("Other users can open .runtime. Run chmod 700 .runtime")
     free = shutil.disk_usage(ROOT).free / 1e9
     (report.ok if free > 5 else report.warn)(f"{free:.0f} GB free disk space")
     held = own_ports()
@@ -936,6 +1019,7 @@ def stores():
 
 def ground():
     """Secrets, access rules and the database, as the present files want them."""
+    production_services()
     provision()
     compose("up", "-d", "--no-build", "--wait", "db")
 
@@ -1436,6 +1520,7 @@ def backup(args):
 
 def restore(args):
     ready()
+    production_services()
     compose("up", "-d", "--no-build", "--wait", "db")
     recovery("restore", args.folder)
     print("Restored. Run ./mirsox up")
@@ -1526,6 +1611,8 @@ def main():
         signal.signal(number, stop)
     chosen = arguments()
     try:
+        os.umask(0o077)
+        private_files(ROOT, initializing=chosen.command == "init")
         locked = os.environ.get("MIRSOX_UPDATING")
         if chosen.command == "check" or locked or not RUNTIME.exists():
             chosen.function(chosen)
