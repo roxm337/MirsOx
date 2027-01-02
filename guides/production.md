@@ -11,10 +11,10 @@ MirsOx has not had an independent security audit yet. Try it with a copy of your
 - Ports 80 and 443 free on the server. Docker opens published ports past host firewalls such as `ufw`, so check the rules at your hosting provider too.
 - The address of the application. Visitors must not be able to reach it directly later.
 
-Download the latest [release](https://github.com/roxm337/MirsOx/releases), check its signature and unpack it. Use the current version in place of `0.2.0`. You need no GitHub account.
+Download the latest [release](https://github.com/roxm337/MirsOx/releases), check its signature and unpack it. Use the current version in place of `0.2.1`. You need no GitHub account.
 
 ```sh
-VERSION=0.2.0
+VERSION=0.2.1
 SOURCE=https://github.com/roxm337/MirsOx
 FILE=mirsox-$VERSION.tar.gz
 curl -fLO $SOURCE/releases/download/v$VERSION/$FILE

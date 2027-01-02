@@ -4,6 +4,10 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-02
+
+**Updating from 0.1.2:** version 0.2.0 was prepared and never published, so its changes below are new to you too. Follow the update steps there and use 0.2.1 as the version.
+
 ### Security
 
 - Downloaded updates require signature verification. Production checks reject replacement service images and changes to private store networks, credentials and data mounts.
@@ -181,7 +185,8 @@ First public release.
 - **Reliability:** an on-disk event buffer for database outages, limits on concurrent work, Prometheus metrics, and backup and restore.
 - **Checks:** unit tests and six integration suites that run on disposable stacks.
 
-[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/roxm337/MirsOx/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/roxm337/MirsOx/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/roxm337/MirsOx/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/roxm337/MirsOx/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/roxm337/MirsOx/compare/v0.1.0...v0.1.1
