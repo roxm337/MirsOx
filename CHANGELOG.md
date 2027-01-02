@@ -4,12 +4,6 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
-### Security
-
-- Production services limit process counts and disable core dumps. PostgreSQL closes idle service transactions after 60 seconds.
-- Backups support optional GnuPG encryption with `--key-file`. Run `./mirsox verify-backup` to check files and installation identity offline.
-- PostgreSQL protects recent audit and access records from collector deletion. Prometheus reports failed sign-ins in the current hour.
-
 ## [0.2.1] - 2027-01-02
 
 **Updating from 0.1.2:** version 0.2.0 was prepared and never published, so its changes below are new to you too. Follow the update steps there and use 0.2.1 as the version.
@@ -18,7 +12,9 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 - Downloaded updates require signature verification. Production checks reject replacement service images and changes to private store networks, credentials and data mounts.
 - Rotate the [Prometheus credential](guides/operations.md) with `./mirsox metrics stage`, then `finish` or `cancel`. Production Redis containers no longer mount the monitoring password.
-
+- Production services limit process counts and disable core dumps. PostgreSQL closes idle service transactions after 60 seconds.
+- Backups support optional GnuPG encryption with `--key-file`. Run `./mirsox verify-backup` to check files and installation identity offline.
+- PostgreSQL protects recent audit and access records from collector deletion. Prometheus reports failed sign-ins in the current hour.
 - Production setup checks private file permissions and rejects unsafe service overrides before startup. The agent, collector and control service drop all Linux capabilities.
 - Production setup also rejects overrides that restore Linux capabilities, remove or unconfine security options, join host namespaces, add devices, mount the Docker socket or system folders, or publish the networks of the database and Redis through another container.
 - CRS evidence outlives other events. A flood of requests could push the record of an attack out of the traffic table.
