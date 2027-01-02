@@ -28,7 +28,7 @@ Reports refresh through the agent heartbeat and expire after ten seconds without
 ## Roll out a block rule gradually
 
 1. Start a live shadow and review the sample size, matches and skipped requests. A sample can contain no matches. Check that the traffic represents the clients you want to protect.
-2. Choose **Review 5% canary**. Confirm the site and exact additions, enter a reason and choose **Start 5% canary**. The agent selects approximately one in twenty client IPs with a keyed hash specific to this trial and site. Clients sharing an address share a cohort. The actual share of requests may differ considerably from 5%.
+2. Choose **Review 5% canary**. Confirm the site and exact additions, enter a reason and choose **Start 5% canary**. The agent selects approximately one in twenty clients with a keyed hash specific to this trial and site. A client is an IPv4 address or an IPv6 /64 network. Clients sharing one share a cohort. The actual share of requests may differ considerably from 5%.
 3. Monitor the separate canary counters and **Canary block** events. The agent evaluates the trial after normal enforcement. A selected match receives 403, and the original quota check still counts once. A paused trial continues collecting shadow statistics when possible. **Stop trial** removes the additions without editing the saved revision.
 4. To publish the additions to every client, choose **Review promotion**, check the rules again, supply a reason and select **Publish for all clients**. Confirm the new applied revision. After promotion use revision history to restore an earlier policy. There is no automatic promotion.
 
@@ -36,7 +36,7 @@ The canary lasts at most 15 minutes. Both approvals require an operator, a sampl
 
 ### When a canary pauses
 
-The control service checks deployment health about every two seconds. It renews an eight-second authorization only while the gateway is ready, both Redis services and PostgreSQL respond, and agent and collector telemetry is fresh. A change in the recorded severe gateway errors, missing records, dropped inspection evidence, agent timeouts, queue failures or Redis errors stops renewal. These counters cover the deployment, so another site's incident can pause the canary. Agent saturation during sampling and an agent restart also pause enforcement.
+The control service checks deployment health about every two seconds. It renews an eight-second authorization only while the gateway is ready, both Redis services and PostgreSQL respond, and agent and collector telemetry is fresh. A change in the missing records, dropped inspection evidence, agent timeouts, queue failures or Redis errors stops renewal. Malformed requests and broken TLS handshakes do not, because any visitor can cause them. Check `waf_gateway_severe_errors_total` yourself before promotion. These counters cover the deployment, so another site's incident can pause the canary. Agent saturation during sampling and an agent restart also pause enforcement.
 
 Detection is asynchronous. A heartbeat can remain fresh for up to ten seconds and the readiness probe for up to twenty seconds. The agent checks the authorization deadline locally even if control is unreachable. A pause affects only the additional blocks. A paused canary cannot be promoted or automatically resumed. Stop it and start a new shadow after recovery. This mechanism does not measure business outcomes or false positives.
 

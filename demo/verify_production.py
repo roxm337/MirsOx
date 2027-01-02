@@ -403,8 +403,9 @@ def main(check):
     with tempfile.TemporaryDirectory() as folder:
         server = Server(folder)
         server.gateway = services["gateway"]["image"]
+        server.agent = services["agent"]["image"]
         try:
-            application(services["agent"]["image"])
+            application(server.agent)
             check(server)
         finally:
             server.close()

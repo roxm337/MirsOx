@@ -6,7 +6,7 @@ import sys
 import time
 
 from verify import eventually
-from verify_production import install, main
+from verify_production import APP, docker, install, main
 
 
 def failures(server):
@@ -19,6 +19,13 @@ def failures(server):
     sites.write_text(good.replace('path = "/"', 'path = "/;"'))
     assert "Invalid or duplicate route" in server.mirsox("up", expect=1)
     assert server.compose("ps", "-q", "gateway") == started
+    # Settings that undo the isolation of a service never start.
+    own.write_text(
+        normal.replace("  gateway:\n", "  agent: {pid: host}\n  gateway:\n", 1)
+    )
+    assert "agent" in server.mirsox("up", expect=1)
+    assert server.compose("ps", "-q", "gateway") == started
+    own.write_text(normal)
     sites.write_text(good + "# A comment changes the generation\n")
     own.write_text(
         normal.replace(
@@ -65,6 +72,27 @@ def interrupted(server):
     server.tls = server.port("gateway", 8443)
     assert server.visit()[0] == 200
     print("An interrupted change can be dropped with one command", flush=True)
+
+
+def application_down(server):
+    """The way back does not need a working application."""
+    sites = server.root / "config/sites.toml"
+    good = sites.read_text()
+    sites.write_text(good + "# Not needed\n")
+    server.mirsox("up")
+    # Its name still exists, but nothing listens. nginx needs the name to start.
+    docker("rm", "-f", APP)
+    options = ("--name", APP, "--network", APP, "--network-alias", "shop-app")
+    docker("run", "-d", *options, server.gateway, "sleep", "600")
+    output = server.mirsox("rollback")
+    assert "until the application works again" in output, output
+    assert sites.read_text() == good
+    docker("rm", "-f", APP)
+    docker("run", "-d", *options, server.agent, "origin", "catalog")
+    server.compose("restart", "-t", "2", "gateway")
+    server.tls = server.port("gateway", 8443)
+    eventually(lambda: server.visit()[0] == 200)
+    print("A rollback works while the application is down", flush=True)
 
 
 def earlier(server, token):
@@ -123,6 +151,7 @@ def run(server):
     install(server)
     failures(server)
     interrupted(server)
+    application_down(server)
     earlier(server, server.owner())
     lost(server)
 

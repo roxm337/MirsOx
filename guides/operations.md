@@ -51,6 +51,7 @@ The control service checks these conditions every five seconds and never needs P
 | `ban_store_full` | The ban store uses over 90% of its memory. New bans fail when it is full. |
 | `certificate` | The certificate that visitors of a site get ends within 14 days, or has ended. [Renew it](production.md#renew-certificates). |
 | `ip_lists` | An IP list changed abnormally and [waits for review](ip-intelligence.md#review-an-abnormal-change). The former version applies until it expires. |
+| `ip_lists_expired` | No new version of an IP list arrived before the last one expired, so it matches no visitor. [Check the download](ip-intelligence.md). |
 | `crs_exceptions` | The latest [CRS exceptions](policies.md#correct-a-false-block) or [observed routes](policies.md#observe-crs-on-a-route) could not be loaded, or have waited for over 90 seconds. The former ones still apply. The gateway or agent log has the reason. |
 | `quota_evictions`, `quota_reset` | Quotas were forgotten because the store was full or restarted |
 
@@ -141,7 +142,7 @@ nginx counts finished requests in memory. The readiness check passes that number
 | `waf_crs_evidence_missing_total` | CRS blocks stored without the rule behind them |
 | `waf_crs_evidence_pending`, `waf_crs_evidence_dropped_total` | Requests waiting for their record, and evidence dropped because too many were waiting |
 
-Open requests, readiness checks and refused TLS handshakes are not counted. A loss is reported after two checks agree. Requests that finish between the last check and a gateway restart cannot be compared, because the counter starts again. If the collector was also away for more than 30 seconds, the period is listed as unverified. The totals are kept on the event buffer volume.
+Open requests, readiness checks and refused TLS handshakes are not counted. A loss is reported after two checks agree. Requests that finish between the last check and a gateway restart cannot be compared, because the counter starts again. If the collector was also away for more than 30 seconds, the period is listed as unverified. So is the time since the last status of a collector that does not answer. The totals are kept on the event buffer volume.
 
 ## Request diagnostics and overload protection
 

@@ -33,7 +33,8 @@ CERTS = RUNTIME / "certs"
 # Copies of configurations that worked, and which one runs now. STATE changes in one step.
 HISTORY, STATE = RUNTIME / "history", RUNTIME / "state.json"
 KEPT = {"sites.toml": SITES, "compose.yaml": OWN, "env": ENV}
-FILES = "compose.yaml:deploy/production.yaml:config/compose.yaml"
+SHIPPED = "compose.yaml:deploy/production.yaml"
+FILES = f"{SHIPPED}:config/compose.yaml"
 # Written into each release archive. A copy from git does not have it.
 RELEASE = ROOT / "release.json"
 PROJECT = "https://github.com/roxm337/MirsOx"
@@ -42,6 +43,7 @@ COSIGN = (
     "@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d"
 )
 SERVICES = ("bootstrap", "agent", "control", "collector", "gateway")
+STORES = ("db", "cache", "limits")
 MINIMUM = (2, 24, 4)
 LARGEST = 64 * 1024 * 1024
 NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -148,67 +150,118 @@ def replace(path, data, mode=0o644):
         raise
 
 
-def effective():
-    """The Compose configuration after all files and settings."""
-    text = compose("config", "--format", "json").stdout
+def effective(files=None):
+    """The Compose configuration after all files and settings, or that of these files."""
+    options = {"env": {**os.environ, "COMPOSE_FILE": files}} if files else {}
+    text = compose("config", "--format", "json", **options).stdout
     return json.loads(text)
 
 
-def production_services():
-    """Check the merged model, including local overrides and shell settings."""
-    services = effective()["services"]
-    required = {*SERVICES, "db", "cache", "limits"}
-    for name in sorted(required):
+def loopback(port):
+    return port.get("host_ip") in ("127.0.0.1", "::1")
+
+
+def reaches_host(mount):
+    """Whether a mount hands over the container engine, and with it the whole server."""
+    source = mount.get("source") or ""
+    if mount.get("type") != "bind":
+        return False
+    parents = ("/", "/run", "/var", "/var/run")
+    return source.endswith(".sock") or (source.rstrip("/") or "/") in parents
+
+
+def weaknesses(services, shipped):
+    """What the merged model gives up of the protection that MirsOx comes with."""
+    core = {*SERVICES, *STORES}
+    for name in sorted(core):
         if name not in services:
-            raise Problem(f"Missing production service: {name}")
-        service = services[name]
+            yield f"Missing production service: {name}"
+            continue
+        service, usual = services[name], shipped.get(name, {})
         if service.get("privileged") or service.get("network_mode") == "host":
-            raise Problem(f"{name}: remove privileged mode and host networking")
+            yield f"{name}: remove privileged mode and host networking"
+        if "host" in (service.get("pid"), service.get("ipc")):
+            yield f"{name}: do not share processes or memory with the server"
+        if service.get("devices") or any(map(reaches_host, service.get("volumes", []))):
+            yield f"{name}: do not hand over devices or the container engine"
+        if service.get("cap_add"):
+            yield f"{name}: do not add capabilities"
+        options = service.get("security_opt", [])
+        lost = [
+            option
+            for key in ("cap_drop", "security_opt")
+            for option in usual.get(key, [])
+            if option not in service.get(key, [])
+        ]
+        if lost or any(o.endswith(("unconfined", "privileges:false")) for o in options):
+            yield (
+                f"{name}: keep the cap_drop and security_opt entries of MirsOx, and do"
+                " not turn off a confinement"
+            )
         if name in ("agent", "collector", "control"):
             # Earlier releases set the agent user in the image only.
             user = service.get("user", "101:101" if name == "agent" else "")
             uid = user.partition(":")[0]
             if not uid.isdecimal() or int(uid) == 0:
-                raise Problem(f"{name}: use a non-root numeric user")
-            if not service.get("read_only") or service.get("cap_add"):
-                raise Problem(
-                    f"{name}: keep the root filesystem read-only and do not add capabilities"
-                )
+                yield f"{name}: use a non-root numeric user"
+            if not service.get("read_only"):
+                yield f"{name}: keep the root filesystem read-only"
         for port in service.get("ports", []):
-            if name == "gateway" and port["target"] in (8080, 8443):
-                continue
-            if (
-                name == "control"
-                and port["target"] == 8000
-                and port.get("host_ip") in ("127.0.0.1", "::1")
-            ):
-                continue
-            raise Problem(
-                f"{name}: only gateway ports and a loopback console can be published"
+            public = name == "gateway" and port["target"] in (8080, 8443)
+            console = name == "control" and port["target"] == 8000 and loopback(port)
+            if not public and not console:
+                yield (
+                    f"{name}: only gateway ports and a loopback console can be published"
+                )
+    # A container of the operator can forward a port to the stores that it can reach.
+    private = {n for s in STORES for n in shipped.get(s, {}).get("networks") or {}}
+    for name in sorted(services.keys() - core):
+        joined = private & set(services[name].get("networks") or {})
+        if joined and not all(map(loopback, services[name].get("ports", []))):
+            yield (
+                f"{name}: publish its ports on 127.0.0.1 only, or take it out of the"
+                f" network {min(joined)}"
             )
-    control = services["control"]
+    control = services.get("control", {})
     tokens = {"admin_token", "viewer_token"}
     if control.get("environment", {}).get("WAF_SHARED_TOKENS") != "0" or any(
         item["source"] in tokens for item in control.get("secrets", [])
     ):
-        raise Problem(
-            "control: production requires named accounts without shared tokens"
-        )
-    if services["gateway"].get("environment", {}).get("MODSEC_RULE_ENGINE") != "On":
-        raise Problem("gateway: production requires MODSEC_RULE_ENGINE=On")
+        yield "control: production requires named accounts without shared tokens"
+    engine = services.get("gateway", {}).get("environment", {})
+    if engine.get("MODSEC_RULE_ENGINE") != "On":
+        yield "gateway: production requires MODSEC_RULE_ENGINE=On"
 
 
-def private_files(root, initializing=False):
-    """Check the boundary that protects individually mounted container secrets."""
-    runtime = root / ".runtime"
-    for path in (runtime, root / ".env", root / "config"):
+def production_services(returning=False):
+    """Check the merged model, including local overrides and shell settings. Files that ran
+    before run again with a notice, because a refusal would leave the sites offline."""
+    found = weaknesses(effective()["services"], effective(SHIPPED)["services"])
+    for problem in found:
+        if not returning:
+            raise Problem(problem)
+        print(f"Notice: {problem}", file=sys.stderr)
+
+
+def private_files(root, initializing=False, urgent=False):
+    """Check the boundary that protects individually mounted container secrets. An urgent
+    command keeps the sites online, so what it does not depend on is only a notice."""
+
+    def refuse(text, always=False):
+        if always or not urgent:
+            raise Problem(text)
+        print(f"Notice: {text}", file=sys.stderr)
+
+    runtime, env = root / ".runtime", root / ".env"
+    for path in (runtime, env, root / "config"):
         if path.is_symlink():
-            raise Problem(f"Use a real file or directory instead of a symlink: {path}")
+            text = f"Use a real file or directory instead of a symlink: {path}"
+            refuse(text, always=path == runtime)
     if runtime.exists():
-        if not runtime.is_dir() or runtime.stat().st_mode & 0o077:
-            raise Problem(
-                f"Keep the runtime directory private. Run chmod 700 {runtime}"
-            )
+        if not runtime.is_dir():
+            raise Problem(f"This must be a directory: {runtime}")
+        if runtime.stat().st_mode & 0o077:
+            refuse(f"Keep the runtime directory private. Run chmod 700 {runtime}")
         for directory in (runtime, runtime / "metrics", runtime / "certs"):
             if directory.exists():
                 for path in directory.iterdir():
@@ -216,12 +269,12 @@ def private_files(root, initializing=False):
                         raise Problem(
                             f"Remove the symlink from the private directory: {path}"
                         )
-    env = root / ".env"
-    # init rewrites a demo .env atomically with mode 0600.
-    if env.exists() and (
-        not env.is_file() or (not initializing and env.stat().st_mode & 0o077)
-    ):
-        raise Problem(f"Keep settings private. Run chmod 600 {env}")
+    if env.exists():
+        if not env.is_file():
+            raise Problem(f"This must be a file: {env}")
+        # init rewrites a demo .env atomically with mode 0600.
+        if not initializing and env.stat().st_mode & 0o077:
+            refuse(f"Keep settings private. Run chmod 600 {env}")
 
 
 def image(service):
@@ -850,7 +903,7 @@ def images():
         download(name)
 
 
-def check_host(report):
+def check_host(report, returning=False):
     version = run("docker", "compose", "version", "--short", check=False)
     found = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version.stdout.strip())
     if version.returncode or not found:
@@ -861,7 +914,8 @@ def check_host(report):
         listen(setting("WAF_LISTEN_HTTP", "80")),
         listen(setting("WAF_LISTEN_HTTPS", "443")),
     ]
-    production_services()
+    if not returning:
+        production_services()
     images()
     free = shutil.disk_usage(ROOT).free / 1e9
     (report.ok if free > 5 else report.warn)(f"{free:.0f} GB free disk space")
@@ -901,8 +955,9 @@ def check_certificate(report, site):
         )
 
 
-def check_origin(report, site, networks):
-    """Make the same connection as the gateway, from the same networks."""
+def ask_origin(site, networks):
+    """Make the same connection as the gateway, from the same networks. Returns the address
+    of the application with its status, or without one and with the reason."""
     origin = site["origin"]
     address, port = origin["service"], origin["port"]
     literal = f"[{address}]" if ":" in address else address
@@ -916,25 +971,23 @@ def check_origin(report, site, networks):
     reason = ""
     for network in networks:
         found = run(
-            *(
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                network,
-                "--entrypoint",
-                command[0],
-            ),
-            *("-v", f"{CERTS}:/certs:ro", image("gateway"), *command[1:], target),
+            *("docker", "run", "--rm", "--network", network),
+            *("--entrypoint", command[0], "-v", f"{CERTS}:/certs:ro"),
+            *(image("gateway"), *command[1:], target),
             check=False,
         )
         if found.returncode == 0:
-            report.ok(
-                f"The application at {literal}:{port} answers {found.stdout[-3:]}"
-            )
-            return
-        reason = found.stdout.strip().splitlines()[-1] if found.stdout.strip() else ""
-    report.fail(f"No connection to the application at {literal}:{port}. {reason}")
+            return f"{literal}:{port}", int(found.stdout[-3:]), ""
+        reason = (found.stdout.strip().splitlines() or [""])[-1]
+    return f"{literal}:{port}", None, reason
+
+
+def check_origin(report, site, networks):
+    address, status, reason = ask_origin(site, networks)
+    if status:
+        report.ok(f"The application at {address} answers {status}")
+    else:
+        report.fail(f"No connection to the application at {address}. {reason}")
 
 
 def application_networks():
@@ -974,7 +1027,7 @@ def checked(applications=True):
     """Test the configuration in config. Raises if something would not work."""
     report = Report()
     print("This server")
-    check_host(report)
+    check_host(report, returning=not applications)
     sites = inventory()["sites"]
     networks = application_networks()
     for site in sites:
@@ -1017,9 +1070,9 @@ def stores():
     return hashlib.sha256(b"".join(rules)).hexdigest()
 
 
-def ground():
+def ground(returning=False):
     """Secrets, access rules and the database, as the present files want them."""
-    production_services()
+    production_services(returning)
     provision()
     compose("up", "-d", "--no-build", "--wait", "db")
 
@@ -1032,7 +1085,7 @@ def abandon(number):
     put_back(number)
     try:
         # The refused files may have changed the access rules and the database already.
-        ground()
+        ground(returning=True)
     except Problem as problem:
         print(problem, file=sys.stderr)
         return False
@@ -1042,7 +1095,7 @@ def abandon(number):
 
 def prepare(returning=False):
     """Everything that can refuse the configuration while the services still run."""
-    ground()
+    ground(returning)
     if returning:
         bootstrap("revert")
     bootstrap("plan")
@@ -1108,6 +1161,17 @@ def visit(site, port):
         conn.close()
 
 
+def application_down(site):
+    """Whether the application fails without the gateway too. Another configuration cannot
+    help then, and going back would only interrupt the other sites again."""
+    address, status, reason = ask_origin(site, application_networks())
+    if status and status < 500:
+        return False
+    said = f"answers {status}" if status else f"does not answer. {reason}".strip()
+    print(f"{site['site']}   The application at {address} {said}")
+    return True
+
+
 def verify(sites):
     port = gateway_port()
     for site in sites:
@@ -1122,7 +1186,10 @@ def verify(sites):
             raise Problem(f"{name}: a request through the gateway failed ({error})")
         # These come from the gateway itself, when it cannot reach what it needs.
         if status in (421, 502, 503, 504):
-            raise Problem(f"{name}: a request through the gateway got {status}")
+            if status == 421 or not application_down(site):
+                raise Problem(f"{name}: a request through the gateway got {status}")
+            print(f"{name}   Visitors get {status} until the application works again")
+            continue
         print(f"{name}   https://{site['host']} answers {status}")
 
 
@@ -1504,7 +1571,10 @@ def recovery(action, target):
         check=False,
     )
     if result.returncode:
-        raise Problem((result.stderr.strip().splitlines() or ["Recovery failed"])[-1])
+        # What Docker or PostgreSQL said stands above the traceback of the script.
+        said, _, trace = result.stderr.partition("Traceback (most recent call last):")
+        lines = [*said.strip().splitlines()[-10:], *trace.strip().splitlines()[-1:]]
+        raise Problem("\n".join(lines) or "Recovery failed")
 
 
 def backup(args):
@@ -1612,7 +1682,12 @@ def main():
     chosen = arguments()
     try:
         os.umask(0o077)
-        private_files(ROOT, initializing=chosen.command == "init")
+        private_files(
+            ROOT,
+            initializing=chosen.command == "init",
+            # A renewal that fails because of a loose mode takes the sites offline later.
+            urgent=chosen.command in ("certificate", "rollback"),
+        )
         locked = os.environ.get("MIRSOX_UPDATING")
         if chosen.command == "check" or locked or not RUNTIME.exists():
             chosen.function(chosen)

@@ -349,13 +349,12 @@ async fn decide(
     if result == 0
         && let Some(trial) = snapshot.trials.get(site).filter(|t| t.ends > now)
     {
-        let candidate = if app.gate.saturated() {
-            None
-        } else {
-            select(&trial.rules).ok()
-        };
+        let saturated = app.gate.saturated();
+        // A request without a usable path cannot match. It counts as skipped, and one visitor
+        // who sends such requests must not pause the canary.
+        let candidate = (!saturated).then(|| select(&trial.rules).ok()).flatten();
         trial.record(route, candidate);
-        if candidate.is_none() {
+        if saturated {
             trial.pause("Sampling unavailable");
         } else if let Some(Some(rule)) = candidate
             && trial.active(now)

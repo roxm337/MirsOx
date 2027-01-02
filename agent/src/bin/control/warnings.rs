@@ -149,6 +149,20 @@ fn lasting(s: &Snapshot) -> Vec<(&'static str, String)> {
             ),
         ));
     }
+    if !s.feeds_expired.is_empty() {
+        let names = &s.feeds_expired[..s.feeds_expired.len().min(5)];
+        let more = match s.feeds_expired.len() - names.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        found.push((
+            "ip_lists_expired",
+            format!(
+                "No new version arrived in time, so these IP lists match no visitor: {}{more}.",
+                names.join(", ")
+            ),
+        ));
+    }
     if s.limits.is_none() {
         found.push((
             "quota_store",
@@ -458,6 +472,11 @@ mod tests {
         let found = lasting(&s);
         assert_eq!(found[0].0, "ip_lists");
         assert!(found[0].1.contains("review: CINS Army."));
+        s.feeds_waiting.clear();
+        s.feeds_expired = vec!["Tor exits".into()];
+        let found = lasting(&s);
+        assert_eq!(found[0].0, "ip_lists_expired");
+        assert!(found[0].1.contains("no visitor: Tor exits."));
     }
 
     #[test]

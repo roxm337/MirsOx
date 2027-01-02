@@ -111,6 +111,12 @@ Edit `config/sites.toml` to add sites, routes or limits. [Configure sites](sites
 
 The production CLI checks the merged Compose settings. Only the gateway can publish its HTTP and HTTPS listeners publicly. Keep the console on `127.0.0.1` or `::1` and use [private access](accounts.md#reach-the-console-from-another-computer) for remote administration. Leave the database and both Redis services unpublished. Keep named accounts and the ModSecurity rule engine enabled.
 
+For the services of MirsOx, it also refuses settings that weaken their isolation: added or restored Linux capabilities, a removed or `unconfined` security option, the process or IPC namespace of the host, devices, and mounts of the Docker socket or of system folders such as `/run`. Your own containers can use these settings, but a container on a network of the database or Redis must not publish ports beyond this server.
+
+`./mirsox rollback` and the automatic return to a former configuration only print a notice about such settings, because they ran before. Loose file permissions also only print a notice in `./mirsox certificate` and `./mirsox rollback`, so a renewal never fails for that reason.
+
+An application that refuses connections does not stop `./mirsox rollback`. The command reports what visitors get until the application works again. If you stopped its container, start it first: the gateway needs its name to start, unless you set [`resolve = true`](sites.md#origins). `./mirsox check` and `./mirsox up` still refuse a configuration whose application does not answer.
+
 The agent, collector and control service run with numeric non-root users, read-only root filesystems, no Linux capabilities and privilege escalation disabled. Bootstrap runs as root to prepare volume ownership. Keep local overrides under administrator control. Running Compose directly bypasses the CLI checks.
 
 ```sh
