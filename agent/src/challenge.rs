@@ -14,8 +14,10 @@ impl Key {
         Ok(Self(Signer::new_from_slice(&key).expect("valid HMAC key")))
     }
 
-    // Separate purpose and a stable client group for the lifetime of one trial.
+    // Separate purpose and a stable client group for the lifetime of one trial. An IPv6
+    // client can use any address of its network, so the whole network shares a group.
     pub fn in_canary(&self, site: &str, trial: &str, ip: IpAddr) -> bool {
+        let ip = mirsox_agent::client_subject(ip);
         let mut mac = self.0.clone();
         mac.update(format!("mirsox-canary-v1:{site}:{trial}:{ip}").as_bytes());
         let bytes = mac.finalize().into_bytes();
@@ -125,6 +127,26 @@ pub async fn verify(State(app): State<App>, headers: HeaderMap) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_network_has_one_canary_group() {
+        let key = Key::new().unwrap();
+        let chosen = |ip: String| key.in_canary("shop", "1", ip.parse().unwrap());
+        for n in 0..200 {
+            let first = chosen(format!("2001:db8:0:{n:x}::1"));
+            for host in ["::2", ":ffff::9", ":1:2:3:4"] {
+                assert_eq!(chosen(format!("2001:db8:0:{n:x}{host}")), first);
+            }
+            assert_eq!(
+                chosen(format!("::ffff:192.0.2.{n}")),
+                chosen(format!("192.0.2.{n}"))
+            );
+        }
+        let share = (0..10_000u32)
+            .filter(|n| key.in_canary("shop", "1", std::net::Ipv4Addr::from(*n).into()))
+            .count();
+        assert!((300..700).contains(&share), "{share}");
+    }
+
     #[test]
     fn purpose_expiry_and_binding() {
         let key = Key::new().unwrap();

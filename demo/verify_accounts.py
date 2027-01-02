@@ -56,6 +56,9 @@ def run():
         conn.request(method, "/v1/" + path, json.dumps(body) if body else None, headers)
         response = conn.getresponse()
         assert response.status == expected, (method, path, response.status, expected)
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("Referrer-Policy") == "no-referrer"
+        assert response.getheader("X-Frame-Options") == "DENY"
         if path.endswith("/live") and expected == 200:
             return conn, response
         data = response.read()
@@ -149,7 +152,27 @@ def run():
     for _ in range(5):
         login(dict(limited, password="wrong"), 401)
     login(limited, 401)
-    print("Site isolation, logout, expiry, removal and attempt limits passed")
+    print(
+        "Site isolation, logout, expiry, removal and attempt limits passed", flush=True
+    )
+
+    # Without a database, a known session still opens the page that explains the outage.
+    request("resources", everywhere)
+    leaving = login(credentials("leaving", "shop:operator", "community:operator"))
+    request("resources", leaving)
+    compose("stop", "-t", "2", "db")
+    eventually(lambda: request("resources", everywhere)["postgres_seconds"] is None)
+    for path in ["session", "sites", "sites/shop", "feeds"]:
+        request(path, everywhere, expected=503)
+    request("resources", "acct-" + "0" * 64, expected=503)
+    request("session", leaving, "DELETE", expected=503)
+    request("resources", leaving, expected=503)
+    compose("start", "db")
+    eventually(lambda: request("resources", everywhere)["postgres_seconds"])
+    eventually(lambda: request("session", everywhere))
+    request("session", everywhere, "DELETE", expected=204)
+    request("resources", everywhere, expected=401)
+    print("System health stays open during a database outage", flush=True)
 
 
 if __name__ == "__main__":

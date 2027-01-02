@@ -13,7 +13,8 @@ SELECT l.seq,l.site,l.request_id,host(c.address),
     (SELECT count(*) FROM traffic t
         WHERE t.site=l.site AND t.client=l.client AND t.crs IS NOT NULL
           AND t.action='blocked' AND t.reason='inspection'
-          AND t.at>l.at-interval '15 minutes' AND (t.at,t.seq)<=(l.at,l.seq))
+          AND t.at>l.at-interval '15 minutes' AND (t.at,t.seq)<=(l.at,l.seq)),
+    (SELECT count(*) FROM fresh)=256
 FROM latest l LEFT JOIN recent_clients c ON c.site=l.site AND c.client=l.client
     AND c.seen>=l.at
 ORDER BY l.seq

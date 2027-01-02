@@ -12,6 +12,7 @@ pub async fn geography(
             count(*) FILTER (WHERE action='blocked') blocked,
             count(*) FILTER (WHERE reason='inspection' AND crs IS NOT NULL) confirmed
         FROM traffic WHERE site=$1 AND at>now()-$2::bigint*interval '1 second' AND at<=now()
+        AND at>coalesce((SELECT discarded_through FROM traffic_cutoffs WHERE site=$1),'-infinity')
         AND action IN ('blocked','limited') GROUP BY 1 ORDER BY total DESC,code) r",
         &[&id, &f.seconds()?],
     )
@@ -89,8 +90,7 @@ pub async fn archive(State(app): State<App>, Path((id, seq)): Path<(String, i64)
     Ok(Json(row.get(0)))
 }
 
-// Keep schedule advancement and snapshot creation atomic. Release the database
-// connection before attempting optional delivery.
+// One site whose report cannot be built must not hold up the others.
 async fn generate(app: &App, sites: &[String]) -> Api<bool> {
     let mut db = app.db().await?;
     let tx = db.transaction().await?;
@@ -104,6 +104,28 @@ async fn generate(app: &App, sites: &[String]) -> Api<bool> {
     else {
         return Ok(false);
     };
+    let site: String = job.get(0);
+    if let Err(error) = write(app, &tx, &job).await {
+        tx.rollback().await?;
+        db.execute(
+            "UPDATE report_schedule SET due=now()+interval '10 minutes' WHERE site=$1",
+            &[&site],
+        )
+        .await?;
+        eprintln!("The scheduled report of {site} failed. Next attempt in 10 minutes");
+        return Err(error);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+// Keep schedule advancement and snapshot creation atomic. Release the database
+// connection before attempting optional delivery.
+async fn write(
+    app: &App,
+    tx: &tokio_postgres::Transaction<'_>,
+    job: &tokio_postgres::Row,
+) -> Api<()> {
     let site: &str = job.get(0);
     let cadence: &str = job.get(1);
     let send: bool = job.get(2);
@@ -141,8 +163,7 @@ async fn generate(app: &App, sites: &[String]) -> Api<bool> {
         )
         .await?;
     }
-    tx.commit().await?;
-    Ok(true)
+    Ok(())
 }
 
 pub async fn worker(app: App) {

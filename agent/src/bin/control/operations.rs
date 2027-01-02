@@ -82,7 +82,8 @@ pub async fn overview(
         }
         let row=tx.query_one("SELECT to_json(date_trunc('milliseconds',now())),percentile_disc(0.95) WITHIN GROUP (ORDER BY ms),count(DISTINCT client)
             FROM traffic WHERE site=$1 AND at>date_trunc('milliseconds',now())-$2::bigint*interval '1 second'
-            AND at<=date_trunc('milliseconds',now())",args).await?;
+            AND at<=date_trunc('milliseconds',now())
+            AND at>coalesce((SELECT discarded_through FROM traffic_cutoffs WHERE site=$1),'-infinity')",args).await?;
         result["measured"] = row.get(0);
         result["p95"] = json!(row.get::<_, Option<i64>>(1));
         result["clients"] = json!(row.get::<_, i64>(2));

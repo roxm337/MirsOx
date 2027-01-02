@@ -21,9 +21,18 @@ WITH old_deliveries AS (
     ) b
 ), limits AS (
     INSERT INTO traffic_cutoffs(site,discarded_through) SELECT site,at FROM boundaries
-    ON CONFLICT(site) DO UPDATE SET discarded_through=excluded.discarded_through
+    -- Later the boundary can be one of the older events that stay. Nothing came back.
+    ON CONFLICT(site) DO UPDATE
+    SET discarded_through=greatest(traffic_cutoffs.discarded_through,excluded.discarded_through)
+), evidence AS (
+    -- What CRS found outlives other events. Otherwise a flood of ordinary requests could
+    -- push the record of an attack out of the table.
+    SELECT b.site,b.seq,coalesce((SELECT t.at FROM traffic t
+        WHERE t.site=b.site AND t.crs IS NOT NULL AND t.at<=b.at
+        ORDER BY t.at DESC OFFSET 49999 LIMIT 1),'-infinity') AS since
+    FROM boundaries b
 ), excess AS (
-    DELETE FROM traffic t USING boundaries b WHERE t.site=b.site AND t.seq<=b.seq
-      AND t.at >= now()-interval '7 days'
+    DELETE FROM traffic t USING evidence e WHERE t.site=e.site AND t.seq<=e.seq
+      AND t.at >= now()-interval '7 days' AND (t.crs IS NULL OR t.at<e.since)
 )
 DELETE FROM traffic WHERE at < now()-interval '7 days'

@@ -19,7 +19,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    os::unix::{fs::chown, process::CommandExt},
+    os::unix::{
+        fs::{MetadataExt, chown},
+        process::CommandExt,
+    },
     process::Command,
 };
 
@@ -367,8 +370,39 @@ fn listen_on_ipv6() -> Result<(), ServiceError> {
     Ok(())
 }
 
+const USER: u32 = 10001;
+
+/// Give the volumes to the services, then run this command as an ordinary user.
+fn without_root(command: &[String]) -> Result<(), ServiceError> {
+    for (dir, id) in [
+        ("/state", USER),
+        ("/policy-trust", USER),
+        ("/geo-cache", USER),
+        ("/rendered", USER),
+        ("/telemetry", USER),
+        ("/buffer", USER),
+        ("/run/waf", 101),
+        ("/run/intel", 101),
+    ] {
+        chown(dir, Some(id), Some(id))?;
+    }
+    Err(Command::new(std::env::current_exe()?)
+        .args(command)
+        .gid(USER)
+        .uid(USER)
+        .exec()
+        .into())
+}
+
 fn main() -> Result<(), ServiceError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // These read stored policies and the signing key. Only the ownership above needs root.
+    let steps = ["plan", "revert", "checkpoint", "restore-checkpoint"];
+    if matches!(&args[..], [step] if steps.contains(&step.as_str()))
+        && fs::metadata("/proc/self")?.uid() == 0
+    {
+        return without_root(&args);
+    }
     match args.as_slice() {
         [cmd, file, dir] if cmd == "check" => return preflight::check(file, dir),
         [cmd, file] if cmd == "inventory" => {
@@ -387,24 +421,7 @@ fn main() -> Result<(), ServiceError> {
                 .into(),
         ),
     }
-    for (dir, id) in [
-        ("/state", 10001),
-        ("/policy-trust", 10001),
-        ("/geo-cache", 10001),
-        ("/rendered", 10001),
-        ("/telemetry", 10001),
-        ("/buffer", 10001),
-        ("/run/waf", 101),
-        ("/run/intel", 101),
-    ] {
-        chown(dir, Some(id), Some(id))?;
-    }
-    Err(Command::new(std::env::current_exe()?)
-        .arg("initialize")
-        .gid(10001)
-        .uid(10001)
-        .exec()
-        .into())
+    without_root(&["initialize".into()])
 }
 
 #[cfg(test)]

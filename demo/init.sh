@@ -2,6 +2,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
+# Never follow a link while creating credentials or changing their permissions.
+for path in .env .runtime .runtime/* .runtime/metrics/* .runtime/certs/*; do
+    if [ -L "$path" ]; then
+        echo "Refusing a symbolic link during setup: $path" >&2
+        exit 1
+    fi
+done
 mkdir -p .runtime/certs
 chmod 700 .runtime
 shared=${WAF_SHARED_TOKENS:-$(sed -n 's/^WAF_SHARED_TOKENS=//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'" | cut -c1)}
