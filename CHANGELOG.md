@@ -6,6 +6,9 @@ All notable changes to MirsOx are listed here. The format follows [Keep a Change
 
 ### Security
 
+- Downloaded updates require signature verification. Production checks reject replacement service images and changes to private store networks, credentials and data mounts.
+- Rotate the [Prometheus credential](guides/operations.md) with `./mirsox metrics stage`, then `finish` or `cancel`. Production Redis containers no longer mount the monitoring password.
+
 - Production setup checks private file permissions and rejects unsafe service overrides before startup. The agent, collector and control service drop all Linux capabilities.
 - Production setup also rejects overrides that restore Linux capabilities, remove or unconfine security options, join host namespaces, add devices, mount the Docker socket or system folders, or publish the networks of the database and Redis through another container.
 - CRS evidence outlives other events. A flood of requests could push the record of an attack out of the traffic table.

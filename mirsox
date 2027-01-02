@@ -173,11 +173,22 @@ def reaches_host(mount):
 def weaknesses(services, shipped):
     """What the merged model gives up of the protection that MirsOx comes with."""
     core = {*SERVICES, *STORES}
+    private = {n for s in STORES for n in shipped.get(s, {}).get("networks") or {}}
     for name in sorted(core):
         if name not in services:
             yield f"Missing production service: {name}"
             continue
         service, usual = services[name], shipped.get(name, {})
+        if service.get("image") != usual.get("image") or (
+            service.get("build") and not usual.get("build")
+        ):
+            yield f"{name}: keep the image supplied by MirsOx"
+        networks = set(service.get("networks") or {})
+        expected = set(usual.get("networks") or {})
+        if name in STORES and (networks != expected or service.get("network_mode")):
+            yield f"{name}: keep the store on its original private network"
+        elif (networks - expected) & private:
+            yield f"{name}: do not attach additional store networks"
         if service.get("privileged") or service.get("network_mode") == "host":
             yield f"{name}: remove privileged mode and host networking"
         if "host" in (service.get("pid"), service.get("ipc")):
@@ -214,7 +225,6 @@ def weaknesses(services, shipped):
                     f"{name}: only gateway ports and a loopback console can be published"
                 )
     # A container of the operator can forward a port to the stores that it can reach.
-    private = {n for s in STORES for n in shipped.get(s, {}).get("networks") or {}}
     for name in sorted(services.keys() - core):
         joined = private & set(services[name].get("networks") or {})
         if joined and not all(map(loopback, services[name].get("ports", []))):
@@ -233,10 +243,68 @@ def weaknesses(services, shipped):
         yield "gateway: production requires MODSEC_RULE_ENGINE=On"
 
 
+def deployment_problems(model, original):
+    yield from weaknesses(model["services"], original["services"])
+    for name, network in original.get("networks", {}).items():
+        if network.get("internal"):
+            actual = model.get("networks", {}).get(name, {})
+            if (
+                not actual.get("internal")
+                or actual.get("external")
+                or actual.get("name") != network.get("name")
+            ):
+                yield f"{name}: keep the internal project network"
+    credentials = {
+        entry["source"]
+        for name in STORES
+        for entry in original["services"][name].get("secrets", [])
+    }
+    credentials.update(
+        (
+            "db_control",
+            "db_collector",
+            "redis_control",
+            "redis_agent",
+            "redis_metrics",
+            "redis_limits",
+        )
+    )
+    for name in sorted(credentials):
+        if original.get("secrets", {}).get(name) != model.get("secrets", {}).get(name):
+            yield f"{name}: keep the original credential source"
+    owners = {
+        mount["source"]: name
+        for name in STORES
+        for mount in original["services"][name].get("volumes", [])
+        if mount["type"] == "volume" and mount.get("source")
+    }
+    for volume in owners:
+        if original["volumes"][volume] != model.get("volumes", {}).get(volume):
+            yield f"{volume}: keep the original private volume"
+    for name, service in model["services"].items():
+        usual = original["services"].get(name, {})
+        if name in STORES:
+            mounts = {m["target"]: m for m in service.get("volumes", [])}
+            for mount in usual.get("volumes", []):
+                if (
+                    mount.get("source") in owners
+                    and mounts.get(mount["target"]) != mount
+                ):
+                    yield f"{name}: keep the original data mount"
+        allowed = {item["source"] for item in usual.get("secrets", [])}
+        for item in service.get("secrets", []):
+            if item["source"] in credentials - allowed:
+                yield f"{name}: remove the additional store credential"
+        for mount in service.get("volumes", []):
+            owner = owners.get(mount.get("source"))
+            if owner and owner != name:
+                yield f"{name}: remove the private volume of {owner}"
+
+
 def production_services(returning=False):
     """Check the merged model, including local overrides and shell settings. Files that ran
     before run again with a notice, because a refusal would leave the sites offline."""
-    found = weaknesses(effective()["services"], effective(SHIPPED)["services"])
+    found = deployment_problems(effective(), effective(SHIPPED))
     for problem in found:
         if not returning:
             raise Problem(problem)
@@ -278,7 +346,8 @@ def private_files(root, initializing=False, urgent=False):
 
 
 def image(service):
-    return effective()["services"][service]["image"]
+    # Certificate and inventory checks can run before the full override review.
+    return effective(SHIPPED)["services"][service]["image"]
 
 
 def ready():
@@ -1353,6 +1422,10 @@ def order(version):
 
 def update(args):
     ready()
+    if args.without_signature and (not args.archive or args.signature):
+        raise Problem(
+            "--without-signature requires a local --archive and no --signature"
+        )
     finish()
     known = release()
     if known is None:
@@ -1596,6 +1669,25 @@ def restore(args):
     print("Restored. Run ./mirsox up")
 
 
+def metrics(args):
+    """Rotate the scrape credential using the control service's two-token window."""
+    ready()
+    path = RUNTIME / "metrics/token"
+    tokens = path.read_bytes().split()
+    if not all(t.isascii() and len(t) >= 32 for t in tokens):
+        raise Problem("Invalid metrics token file")
+    if args.action == "stage":
+        if len(tokens) != 1:
+            raise Problem("Staging requires exactly one active token")
+        tokens.append(secrets.token_hex(32).encode())
+    else:
+        if len(tokens) != 2 or tokens[0] == tokens[1]:
+            raise Problem("No distinct staged token")
+        tokens = [tokens[1 if args.action == "finish" else 0]]
+    replace(path, b"\n".join(tokens) + b"\n", 0o444)
+    print(f"Metrics rotation: {args.action}. Active tokens: {len(tokens)}")
+
+
 def arguments():
     parser = argparse.ArgumentParser(prog="./mirsox", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
@@ -1605,6 +1697,10 @@ def arguments():
         made.set_defaults(function=function)
         return made
 
+    rotation = command(
+        metrics, "Rotate the Prometheus token without restarting control"
+    )
+    rotation.add_argument("action", choices=("stage", "finish", "cancel"))
     new = command(init, "Write the configuration and secrets of a new installation")
     new.add_argument("--site", help="short permanent name, such as shop")
     new.add_argument("--host", help="public name, such as shop.example.com")

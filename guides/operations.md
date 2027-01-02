@@ -105,7 +105,16 @@ scrape_configs:
 
 The console is published only on the server's loopback address, so a Prometheus container must join the `mirsox_management` network. Set its target to `control:8000`, add `control` to [`WAF_CONSOLE_HOSTS`](accounts.md#reach-the-console-from-another-computer) and recreate the control service. Keep the management listener private.
 
-**Change the token** without missing a scrape. The file can hold two tokens, one per line. Changes take effect without a restart. Each token needs at least 32 characters and must differ from the shared tokens. Otherwise the control service refuses to start the next time.
+**Change the token** without missing a scrape. In production, run these commands from the installation directory. Staging adds a second token without printing it. Both tokens work until you finish or cancel.
+
+```sh
+./mirsox metrics stage
+tail -n 1 .runtime/metrics/token | sudo install -m 0400 -o prometheus /dev/stdin /etc/prometheus/mirsox_token
+```
+
+Check that Prometheus has loaded the new file and that the target is up. Run `./mirsox metrics finish` to revoke the old token. To abandon the move, restore the first line to the scraper instead and run `./mirsox metrics cancel`. The overlap has no automatic expiry. These commands rotate only the Prometheus credential.
+
+For the demo profile, change the token manually. The file can hold two tokens, one per line. Changes take effect without a restart. Each token needs at least 32 characters and must differ from the shared tokens. Otherwise the control service refuses to start the next time.
 
 ```sh
 cd .runtime/metrics

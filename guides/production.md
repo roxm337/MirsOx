@@ -148,6 +148,10 @@ A rollback covers `config/`, `.env` and an update in between. To return to an ol
 
 Read the [changelog](../CHANGELOG.md) of the new version first and make a backup. Then update. Your settings, accounts, policies and events stay.
 
+Keep the supplied images for core services. Production checks reject image substitutions, changes to private store networks or data mounts, and extra grants of database or Redis credentials. The Redis containers receive their ACL files. Only the control service receives the Redis monitoring password in plaintext.
+
+Downloaded updates require signature verification. The `--without-signature` option is available only with a local `--archive` that you have already verified separately.
+
 ```sh
 ./mirsox backup
 ./mirsox update 0.2.1
