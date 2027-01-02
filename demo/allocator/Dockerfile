@@ -1,4 +1,4 @@
-FROM owasp/modsecurity-crs:4.25-nginx-202612220412-lts@sha256:c304e1dcd7f64a910090df174f05cac7db7ecdd53d7571d4d59589353f8e3f0f
+FROM owasp/modsecurity-crs:4.25-nginx-202612290212-lts@sha256:ec8e998a8974e6d0f529090b3bc1419cd9e02cbfc896eb0485f20dbe0b7ae66d
 USER root
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
